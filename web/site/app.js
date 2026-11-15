@@ -782,7 +782,9 @@ function drawLinks() {
 function pulse(r, dir, label, tone) {
   const color = tone ? APP.msg[tone] : APP.msg[dir];
   // one robot's messages travel one after another, so m1 and m2 published 2 ms apart still read in order
+  if (document.hidden) return; // a background tab never builds a backlog to replay on return
   r.queue = r.queue.then(() => new Promise((done) => {
+    if (document.hidden) { done(); return; }
     S.pulses.push({ dev: r.dev, dir, label, color, t0: performance.now(), done });
     if (dir === "up") setTimeout(() => flashServer(), APP.timing.pulseMs - 60);
     if (S.pulses.length === 1) requestAnimationFrame(frame);
@@ -810,6 +812,15 @@ function frame(now) {
   if (S.pulses.length) requestAnimationFrame(frame);
 }
 
+// leaving the tab drops pulses in flight: rAF stops in the background, so they would replay on return
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return;
+  S.pulses.forEach((p) => p.done());
+  S.pulses = [];
+  const svg = $("links");
+  if (svg) svg.querySelectorAll(".pulse").forEach((p) => p.remove());
+});
+
 function flashServer() {
   const s = $("server");
   s.classList.remove("flash");
@@ -821,7 +832,9 @@ function burst(r, status) {
   const n = nodes.get(r.dev);
   if (!n) return;
   // wait for this robot's pulses to land, then celebrate or shake
+  if (document.hidden) return;
   r.queue = r.queue.then(() => {
+    if (document.hidden) return;
     const cls = status === "ok" ? "burst-ok" : "burst-fail";
     n.el.classList.remove(cls);
     void n.el.offsetWidth;
