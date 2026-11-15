@@ -66,13 +66,32 @@ const APP = {
       secretsNote: "Published only because every key in this demo is public demo material.",
     },
     msgName: { 1: "message_1", 2: "message_2", 3: "message_3", 4: "message_4", 15: "error", 16: "trigger" },
+    map: {
+      simBanner: "<b>Positions simulated</b> (drag robots). Real positions come from Lighthouse.",
+      charger: "Charging station",
+      tray: "No position: drag onto the map",
+      sim: "sim",
+      lh2: "LH2",
+      charging: "charging, billed to",
+      refused: "refused",
+      intrusion: "⚠ intrusion",
+      billingTitle: "Charging sessions",
+      billingNone: "No charging session yet. Drag a robot into the charging station.",
+      allowed: "Allowed",
+      nobody: "nobody",
+      cols: ["robot", "billed to", "start", "duration"],
+      open: "charging",
+      why: { left: "carried out", status: "seen outside", superseded: "asked again" },
+      noDrag: "Real LH2 position: not draggable",
+    },
     errCode: { 1: "host rejected message_1", 2: "robot rejected message_2", 3: "host rejected message_3", 4: "robot rejected message_4" },
   },
   broker: {
     viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
-    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots", "dotbot-lake/+/seq/+"],
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots", "dotbot-lake/+/seq/+", "dotbot-lake/+/pos/+", "dotbot-lake/+/zones"],
     cmdGapMs: 2000, // per robot; the responder enforces its own limits too
     cmdAllGapMs: 5000,
+    setposGapMs: 250, // while dragging: at most one setpos per robot this often (the responder allows 5/s)
     reconnectMs: 4000,
   },
   timing: {
@@ -85,12 +104,24 @@ const APP = {
     seqNewMs: 900,
     triggerFreshMs: 10000, // a trigger this recent opens the next handshake's sequence
   },
+  map: {
+    lh2FreshMs: 5000, // a real (LH2) position this recent: the robot is not draggable, the real position wins
+    dragPx: 6, // a tap that moves less than this opens the sheet instead of dragging
+    maxArenaH: 560,
+    echoMs: 1500, // after a drop, ignore sim positions this long unless they match the drop (late echoes)
+  },
   layout: { pad: 16, gap: 14, serverY: 42, maxCellOne: 230, maxCell: 200, minCellNarrow: 96, narrowBelow: 560 },
   led: { off: "#161616", blue: "#3b82f6", purple: "#a855f7", green: "#22c55e", red: "#ef4444" },
   body: { idle: "var(--idle)", running: "var(--run)", ok: "var(--ok)", fail: "var(--err)" },
   msg: { up: "var(--msg-up)", down: "var(--msg-down)", resend: "var(--warn)", fail: "var(--err)", trigger: "#3b82f6" },
   demo: {
     robots: ["35DDE85B43ECA461", "8C2F19D04B7E3A12", "1B9E64C2A05FD873", "E4710A9C3D28B556", "5A03CF7E91B4D2E0"],
+    // map scenario: start positions in mm (null: no position, in the tray); robots[1] is not on the allow list
+    pos: [[350, 400], [350, 1100], [700, 1650], [800, 600], null],
+    zones: {
+      field: { x: 0, y: 0, w: 2000, h: 2000 },
+      zones: [{ name: "charger", id: 1, rect: { x: 1100, y: 900, w: 800, h: 1000 }, margin_mm: 100, hysteresis_mm: 50 }],
+    },
     periodMs: [5200, 6400], // pause between two simulated button presses for one robot
     m2LossRate: 0.12, // message_2 lost once: the robot resends message_1 after 3 s
     failRate: 0.04, // the host rejects message_3
@@ -195,12 +226,17 @@ const S = {
   view: "swarm", // "swarm" | "sequence" (URL hash: #swarm, #sequence-<dev>)
   seqDev: null, // the robot the Sequence view shows
   sheetKey: null,
+  zones: null, // retained .../zones: { field, zones, open, closed, intruding, refused } (demo: local)
+  setpos: new Map(), // dev -> { last, timer, pending } (throttle while dragging)
+  demoZone: new Map(), // demo only: dev -> "free" | "requesting" | "in"
+  demoZoneRun: new Map(), // demo only: dev -> run a zone request
+  demoSession: new Map(),
 };
 
 function robot(dev) {
   let r = S.robots.get(dev);
   if (!r) {
-    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true, present: null, swarm: null, ident: {}, triggered: 0, trig: null, showAt: 0 };
+    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true, present: null, swarm: null, ident: {}, triggered: 0, trig: null, showAt: 0, zoneLeftT: 0, dragging: false, dropAt: 0, dropPos: null };
     S.robots.set(dev, r);
     S.order.push(dev);
     layout();
@@ -259,7 +295,14 @@ function handle(ev, seed, swarm) {
     if (!seed) { r.triggered = now; pulse(r, "down", "run", "trigger"); }
     return render();
   }
-  if (typeof ev.x === "number" && typeof ev.y === "number") r.pos = { x: ev.x, y: ev.y };
+  if (ev.ev === "pos" || ev.ev === "robot_pos") {
+    if (typeof ev.x === "number" && typeof ev.y === "number") setPos(r, ev, t);
+    return;
+  }
+  if (["zone_request", "session_open", "refused", "session_close", "intrusion", "zone_left"].includes(ev.ev)) {
+    zoneEvent(r, ev, t);
+    return render();
+  }
   r.lastT = Math.max(r.lastT, seed ? t : now);
   const s = ev.s;
   const kind = ev.ev;
@@ -325,6 +368,8 @@ function robotState(r, now) {
   if (!last) return { state: waiting ? "waiting" : "idle", led: quiet ? "off" : "blue", quiet };
   if (quiet) return { state: last.status === "running" ? "idle" : last.status, led: "off", quiet: true };
   if (last.status === "running" && now - r.lastT > APP.timing.quietAfterMs) return { state: "idle", led: "blue", quiet: false };
+  // carried out of the charging zone: the robot turned blue again until its next handshake
+  if (last.status !== "running" && r.zoneLeftT && r.zoneLeftT >= (last.t1 || last.t0)) return { state: waiting ? "waiting" : "idle", led: "blue", quiet: false };
   const led = { running: "purple", ok: "green", fail: "red" }[last.status];
   return { state: waiting && last.status !== "running" ? "waiting" : last.status, led, quiet: false };
 }
@@ -389,26 +434,251 @@ function gridLayout(devs, W) {
   return { pos, H, server: { x: W / 2, y: L.serverY } };
 }
 
+/* Map: the arena to scale from the charging zones' field (retained .../zones, mm, x right, y down), each
+ * robot at its position (r.pos, mm). Robots without one wait in a "no position" tray under the arena. */
+function mapField() {
+  if (S.zones && S.zones.field) return S.zones.field;
+  const ps = [...S.robots.values()].filter((r) => r.pos).map((r) => r.pos);
+  if (!ps.length) return { x: 0, y: 0, w: 2000, h: 2000 };
+  const x0 = Math.min(...ps.map((p) => p.x)) - 300, y0 = Math.min(...ps.map((p) => p.y)) - 300;
+  return { x: x0, y: y0, w: Math.max(600, Math.max(...ps.map((p) => p.x)) + 300 - x0), h: Math.max(600, Math.max(...ps.map((p) => p.y)) + 300 - y0) };
+}
+
 function mapLayout(devs, W) {
   const L = APP.layout;
-  const placed = devs.filter((d) => S.robots.get(d).pos);
-  const xs = placed.map((d) => S.robots.get(d).pos.x), ys = placed.map((d) => S.robots.get(d).pos.y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const spanX = Math.max(0.5, maxX - minX), spanY = Math.max(0.5, maxY - minY);
-  const size = Math.round(clamp(W / 6, 70, 130));
-  const top = L.serverY + 70 + size / 2;
-  const innerW = W - 2 * L.pad - size;
-  const scale = innerW / spanX;
-  const innerH = Math.max(size, spanY * scale);
+  const f = mapField();
+  const size = Math.round(clamp(W / 8, 46, 84));
+  const maxW = W - 2 * L.pad;
+  const k = Math.min(maxW / f.w, Math.min(APP.map.maxArenaH, maxW) / f.h); // px per mm
+  const aw = f.w * k, ah = f.h * k;
+  const ox = (W - aw) / 2, oy = L.serverY + 46;
+  const trayDevs = devs.filter((d) => !S.robots.get(d).pos);
+  const step = size * 1.5;
+  const perRow = Math.max(1, Math.floor(maxW / step));
+  const trayY = oy + ah + 30;
   const pos = {};
-  devs.forEach((d, i) => {
+  let ti = 0;
+  devs.forEach((d) => {
     const p = S.robots.get(d).pos;
-    // robots without a position wait in a row under the map
-    pos[d] = p
-      ? { x: L.pad + size / 2 + ((p.x - minX) / spanX) * innerW, y: top + (1 - (p.y - minY) / spanY) * innerH, size }
-      : { x: L.pad + size / 2 + i * (size * 0.8), y: top + innerH + size, size: size * 0.7 };
+    if (p) pos[d] = { x: ox + (clamp(p.x, f.x, f.x + f.w) - f.x) * k, y: oy + (clamp(p.y, f.y, f.y + f.h) - f.y) * k, size };
+    else {
+      const i = ti++, row = Math.floor(i / perRow), col = i % perRow;
+      pos[d] = { x: L.pad + step / 2 + col * step, y: trayY + size / 2 + 6 + row * (size + 54), size, tray: true };
+    }
   });
-  return { pos, H: top + innerH + size * 1.6, server: { x: W / 2, y: L.serverY } };
+  const trayRows = Math.ceil(trayDevs.length / perRow);
+  const H = trayRows ? trayY + 6 + trayRows * (size + 54) + 10 : oy + ah + 56;
+  return { pos, H, server: { x: W / 2, y: L.serverY }, map: { ox, oy, k, aw, ah, f, trayY, trayRows, trayH: trayRows * (size + 54) + 2, size } };
+}
+
+const growRect = (r, d) => ({ x: r.x - d, y: r.y - d, w: r.w + 2 * d, h: r.h + 2 * d });
+const inRect = (r, x, y) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+
+function drawArena(m) {
+  const svg = $("arena");
+  if (!m) { svg.style.display = "none"; return; }
+  svg.style.display = "";
+  svg.innerHTML = "";
+  const T = APP.text.map;
+  const f = m.f;
+  const X = (x) => m.ox + (x - f.x) * m.k, Y = (y) => m.oy + (y - f.y) * m.k;
+  el("rect", { class: "field", x: m.ox, y: m.oy, width: m.aw, height: m.ah, rx: 8 }, svg);
+  for (let v = Math.ceil(f.x / 500) * 500; v < f.x + f.w; v += 500) if (v > f.x) el("line", { class: "fgrid", x1: X(v), y1: m.oy, x2: X(v), y2: m.oy + m.ah }, svg);
+  for (let v = Math.ceil(f.y / 500) * 500; v < f.y + f.h; v += 500) if (v > f.y) el("line", { class: "fgrid", x1: m.ox, y1: Y(v), x2: m.ox + m.aw, y2: Y(v) }, svg);
+  for (const z of (S.zones && S.zones.zones) || []) {
+    const r = z.rect, g = growRect(r, z.margin_mm || 0);
+    el("rect", { class: "zmargin", x: X(g.x), y: Y(g.y), width: g.w * m.k, height: g.h * m.k, rx: 6 }, svg);
+    el("rect", { class: "zone", x: X(r.x), y: Y(r.y), width: r.w * m.k, height: r.h * m.k, rx: 4 }, svg);
+    const lx = X(r.x) + 7, ly = Y(r.y + r.h) - 21; // bottom left: robots dropped in the zone cover its top
+    const icon = el("g", { class: "zicon", transform: `translate(${lx},${ly})` }, svg);
+    el("path", { d: "M7.5 0 L1 8.5 H5.5 L4 14 L10.5 5.5 H6 Z" }, icon);
+    const t = el("text", { class: "zlabel", x: lx + 15, y: ly + 11 }, svg);
+    t.textContent = T.charger;
+  }
+  const scale = el("text", { class: "fscale", x: m.ox + m.aw - 6, y: m.oy + m.ah - 6, "text-anchor": "end" }, svg);
+  scale.textContent = `${+(f.w / 1000).toFixed(1)} × ${+(f.h / 1000).toFixed(1)} m`;
+  if (m.trayRows) {
+    el("rect", { class: "tray", x: m.ox, y: m.trayY - 6, width: m.aw, height: m.trayH + 12, rx: 8 }, svg);
+    const t = el("text", { class: "fscale", x: m.ox + 8, y: m.trayY + 8 }, svg);
+    t.textContent = T.tray;
+  }
+}
+
+let layoutQueued = false;
+function layoutSoon() {
+  if (layoutQueued) return;
+  layoutQueued = true;
+  requestAnimationFrame(() => { layoutQueued = false; layout(); });
+}
+
+/* A position event (pos from the host, robot_pos from the robot's log): src "sim" (dragged on a page) or
+ * "lh2" (the robot's Lighthouse fix). Late echoes of a drag must not pull the robot back. */
+function setPos(r, ev, t) {
+  const src = ev.pos_src === "lh2" ? "lh2" : "sim";
+  if (r.dragging && src === "sim") return;
+  const now = Date.now();
+  if (src === "sim" && r.dropPos && now - r.dropAt < APP.map.echoMs && (Math.abs(ev.x - r.dropPos.x) > 5 || Math.abs(ev.y - r.dropPos.y) > 5)) return;
+  r.pos = { x: Math.round(ev.x), y: Math.round(ev.y), src, t };
+  layoutSoon();
+}
+
+/* Charger events update the zones state at once; the retained .../zones that follows replaces it. */
+function zoneEvent(r, ev, t) {
+  if (ev.ev === "zone_left") r.zoneLeftT = t;
+  const Z = S.zones;
+  if (!Z) return;
+  const dev = r.dev;
+  const drop = (k) => { Z[k] = Z[k].filter((x) => x.dev !== dev); };
+  switch (ev.ev) {
+    case "session_open":
+      drop("open"); drop("refused"); drop("intruding");
+      Z.open.push({ dev, kid: ev.kid || dev, zone: ev.zone, s: ev.s, start_ms: t });
+      break;
+    case "refused":
+      drop("refused");
+      Z.refused.push({ dev, zone: ev.zone, t });
+      break;
+    case "session_close": {
+      const o = Z.open.find((x) => x.dev === dev);
+      drop("open");
+      if (!Z.closed.some((c) => c.dev === dev && c.s === ev.s && Math.abs((c.end_ms || 0) - t) < 10000)) {
+        Z.closed.push({ dev, kid: ev.kid || (o && o.kid) || dev, zone: ev.zone, s: ev.s, start_ms: o ? o.start_ms : t - (ev.dur_s || 0) * 1000, end_ms: t, dur_s: ev.dur_s, why: ev.why });
+        Z.closed = Z.closed.slice(-20);
+      }
+      break;
+    }
+    case "intrusion":
+      if (!Z.intruding.some((x) => x.dev === dev)) Z.intruding.push({ dev, zone: ev.zone });
+      break;
+    case "zone_left":
+      drop("refused"); drop("intruding");
+      break;
+  }
+}
+
+const listOf = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x.dev === "string") : []);
+function handleZones(swarm, msg) {
+  if (!msg || !msg.field || !Array.isArray(msg.zones)) return;
+  const n = (v) => (typeof v === "number" && isFinite(v) ? v : 0);
+  const f = msg.field;
+  S.zones = {
+    swarm,
+    field: { x: n(f.x), y: n(f.y), w: Math.max(1, n(f.w)), h: Math.max(1, n(f.h)) },
+    zones: msg.zones.filter((z) => z && z.rect).map((z) => ({ ...z, rect: { x: n(z.rect.x), y: n(z.rect.y), w: n(z.rect.w), h: n(z.rect.h) }, allow: Array.isArray(z.allow) ? z.allow.map(String) : [] })),
+    open: listOf(msg.open).map((o) => ({ ...o, dev: o.dev.toUpperCase() })),
+    closed: listOf(msg.closed).slice(-20),
+    intruding: listOf(msg.intruding).map((o) => ({ ...o, dev: o.dev.toUpperCase() })),
+    refused: listOf(msg.refused).map((o) => ({ ...o, dev: o.dev.toUpperCase() })),
+  };
+  layoutSoon();
+}
+
+/* What the charger says about one robot: { cls, html } or null. */
+function zoneBadge(dev, now) {
+  const Z = S.zones;
+  if (!Z) return null;
+  const T = APP.text.map;
+  const o = Z.open.find((x) => x.dev === dev);
+  if (o) return { cls: "ok", html: `<b>⚡ ${T.charging} ${esc(shortId(String(o.kid)))}</b><span>${fmtDur((now - o.start_ms) / 1000)}</span>` };
+  if (Z.intruding.some((x) => x.dev === dev)) return { cls: "warn", html: `<b>${T.intrusion}</b>` };
+  if (Z.refused.some((x) => x.dev === dev)) return { cls: "fail", html: `<b>${T.refused}</b>` };
+  return null;
+}
+function fmtDur(sec) {
+  const v = Math.max(0, Math.round(sec || 0));
+  return v < 60 ? `${v} s` : `${Math.floor(v / 60)}:${String(v % 60).padStart(2, "0")}`;
+}
+
+function renderBilling(now) {
+  const box = $("billing");
+  const Z = S.zones;
+  box.hidden = !Z;
+  if (!Z) return;
+  const T = APP.text.map;
+  const allow = [...new Set(Z.zones.flatMap((z) => z.allow || []))].map((k) => shortId(k.toUpperCase())).join(", ") || T.nobody;
+  const hms = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
+  const row = (cls, c, durHtml) => `<tr class="${cls}"><td>${esc(shortId(c.dev))}</td><td>${esc(shortId(String(c.kid || c.dev).toUpperCase()))}</td><td>${typeof c.start_ms === "number" ? hms(c.start_ms) : "–"}</td><td>${durHtml}</td></tr>`;
+  const rows = [
+    ...Z.open.map((o) => row("open", o, `<b class="ok">${T.open}</b> ${fmtDur((now - o.start_ms) / 1000)}`)),
+    ...Z.closed.slice().reverse().map((c) => row("", c, `${fmtDur(c.dur_s)}${c.why ? ` <span class="muted">· ${esc(T.why[c.why] || c.why)}</span>` : ""}`)),
+  ];
+  setHtml(box, `
+    <h2>${T.billingTitle}</h2>
+    <p class="allow muted">${T.allowed}: <span class="mono">${esc(allow)}</span></p>
+    ${rows.length ? `<table class="bill"><thead><tr>${T.cols.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>` : `<p class="none muted">${T.billingNone}</p>`}`);
+}
+
+/* ------------------------------------------------------------------ drag (map layout)
+ * A robot is moved with pointer events (mouse and touch). While dragging, setpos goes out at most every
+ * setposGapMs per robot, and the drop position always goes out last. A robot with a fresh LH2 position is
+ * not draggable: the real position wins. */
+function draggable(r, now) {
+  return canRun() && !(r.pos && r.pos.src === "lh2" && now - r.pos.t < APP.map.lh2FreshMs);
+}
+
+function dragStart(e, dev) {
+  const g = S.geom;
+  if (S.view !== "swarm" || !g || !g.map || e.button > 0) return;
+  const r = S.robots.get(dev), n = nodes.get(dev);
+  if (!r || !n || !draggable(r, Date.now())) return;
+  const d = { x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
+  try { n.el.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+  const move = (ev) => {
+    if (ev.pointerId !== d.id) return;
+    if (!d.moved && Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) < APP.map.dragPx) return;
+    const m = S.geom && S.geom.map;
+    if (!m) return;
+    if (!d.moved) { d.moved = true; r.dragging = true; n.el.classList.add("dragging"); }
+    ev.preventDefault();
+    const box = $("stage").getBoundingClientRect(), f = m.f;
+    const x = Math.round(clamp(f.x + (ev.clientX - box.left - m.ox) / m.k, f.x, f.x + f.w));
+    const y = Math.round(clamp(f.y + (ev.clientY - box.top - m.oy) / m.k, f.y, f.y + f.h));
+    r.pos = { x, y, src: "sim", t: Date.now() };
+    const px = m.ox + (x - f.x) * m.k, py = m.oy + (y - f.y) * m.k;
+    n.el.style.left = `${px - n.size / 2}px`;
+    n.el.style.top = `${py - n.size / 2}px`;
+    S.geom.pos[dev] = { x: px, y: py, size: n.size };
+    drawLinks();
+    sendSetpos(r, x, y);
+  };
+  const up = (ev) => {
+    if (ev.pointerId !== d.id) return;
+    n.el.removeEventListener("pointermove", move);
+    n.el.removeEventListener("pointerup", up);
+    n.el.removeEventListener("pointercancel", up);
+    if (!d.moved) return;
+    r.dragging = false;
+    n.el.classList.remove("dragging");
+    r.dropAt = Date.now();
+    r.dropPos = { x: r.pos.x, y: r.pos.y };
+    n.el._dragged = Date.now(); // the click that follows is not a tap
+    sendSetpos(r, r.pos.x, r.pos.y);
+    layout();
+  };
+  n.el.addEventListener("pointermove", move);
+  n.el.addEventListener("pointerup", up);
+  n.el.addEventListener("pointercancel", up);
+}
+
+function sendSetpos(r, x, y) {
+  let st = S.setpos.get(r.dev);
+  if (!st) { st = { last: 0, timer: null, pending: null }; S.setpos.set(r.dev, st); }
+  st.pending = { x, y };
+  const flush = () => {
+    st.timer = null;
+    if (!st.pending) return;
+    const p = st.pending;
+    st.pending = null;
+    st.last = Date.now();
+    if (S.mode === "demo") demoSetpos(r.dev, p.x, p.y);
+    else if (S.client && S.client.connected) {
+      const swarms = r.swarm ? [r.swarm] : S.zones && S.zones.swarm ? [S.zones.swarm] : [...S.swarms];
+      for (const sw of swarms) S.client.publish(`dotbot-lake/${sw}/cmd`, JSON.stringify({ cmd: "setpos", target: r.dev, x: p.x, y: p.y, t: Date.now() }));
+    }
+  };
+  const wait = st.last + APP.broker.setposGapMs - Date.now();
+  if (wait <= 0) flush();
+  else if (!st.timer) st.timer = setTimeout(flush, wait);
 }
 
 const $ = (id) => document.getElementById(id);
@@ -418,11 +688,13 @@ function layout() {
   if (S.view === "sequence") return render(); // the stage is hidden; laid out again on the way back
   const stage = $("stage");
   const W = stage.clientWidth;
-  const hasPos = S.order.some((d) => S.robots.get(d).pos);
-  $("layout-map").disabled = !hasPos;
-  if (!hasPos && S.layout === "map") setLayout("grid");
-  const g = S.layout === "map" && hasPos ? mapLayout(S.order, W) : gridLayout(S.order, W);
+  const mapOk = !!S.zones || S.order.some((d) => S.robots.get(d).pos);
+  $("layout-map").disabled = !mapOk;
+  // S.layout is the choice; without zones or positions yet (live page just opened) the grid stands in
+  const g = S.layout === "map" && mapOk ? mapLayout(S.order, W) : gridLayout(S.order, W);
   S.geom = g;
+  stage.dataset.layout = g.map ? "map" : "grid";
+  drawArena(g.map);
   stage.style.height = `${g.H}px`;
   const srv = $("server");
   srv.style.left = `${g.server.x}px`;
@@ -434,8 +706,9 @@ function layout() {
       const b = document.createElement("button");
       b.className = "node bot new";
       b.setAttribute("aria-label", `Robot ${dev}`);
-      b.innerHTML = '<div class="glyph"><div class="ring"></div></div><div class="lbl"></div><div class="sub"></div>';
-      b.onclick = (e) => { e.stopPropagation(); select(dev); };
+      b.innerHTML = '<div class="glyph"><div class="ring"></div><span class="ptag"></span></div><div class="lbl"></div><div class="sub"></div><div class="zb"></div>';
+      b.onclick = (e) => { e.stopPropagation(); if (Date.now() - (b._dragged || 0) < 400) return; select(dev); };
+      b.addEventListener("pointerdown", (e) => dragStart(e, dev));
       setTimeout(() => b.classList.remove("new"), 700);
       stage.appendChild(b);
       n = { el: b, glyph: null, size: 0 };
@@ -451,6 +724,7 @@ function layout() {
       n.el.style.width = `${p.size}px`;
     }
     n.el.style.transform = "none";
+    n.el.dataset.tray = p.tray ? "1" : "0";
     n.el.style.left = `${p.x - p.size / 2}px`;
     n.el.style.top = `${p.y - p.size / 2}px`;
   }
@@ -545,7 +819,21 @@ function render() {
     else if (last && last.status === "fail") sub = `<b class="fail">FAIL</b>`;
     else if (!last) sub = APP.text.state.idle;
     n.el.querySelector(".sub").innerHTML = sub;
+    const onMap = !!(S.geom && S.geom.map);
+    const ptag = n.el.querySelector(".ptag");
+    const tag = onMap && r.pos ? APP.text.map[r.pos.src] : "";
+    if (ptag.textContent !== tag) ptag.textContent = tag;
+    ptag.dataset.src = r.pos ? r.pos.src : "";
+    const zb = zoneBadge(dev, now);
+    const zbEl = n.el.querySelector(".zb");
+    zbEl.className = `zb${zb ? ` ${zb.cls}` : ""}`;
+    setHtml(zbEl, onMap && zb ? zb.html : "");
+    n.el.dataset.drag = onMap && draggable(r, now) ? "1" : "0";
+    n.el.title = onMap && !draggable(r, now) && r.pos && r.pos.src === "lh2" ? APP.text.map.noDrag : "";
   }
+  const simShown = !!(S.geom && S.geom.map) && S.view === "swarm" && [...S.robots.values()].some((r) => r.pos && r.pos.src === "sim");
+  $("sim-banner").classList.toggle("show", simShown);
+  renderBilling(now);
   $("empty").textContent = S.robots.size ? "" : APP.text.empty[S.mode];
   const allBtn = $("run-all");
   allBtn.disabled = !canRun() || !S.robots.size || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs;
@@ -636,7 +924,7 @@ function renderSheet(now) {
   }
   const st = robotState(r, now);
   setHtml($("sh-head"), `
-      <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `at ${r.pos.x.toFixed(2)}, ${r.pos.y.toFixed(2)} m` : "no position"}</span></div>
+      <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `x ${r.pos.x}, y ${r.pos.y} mm · ${r.pos.src}` : "no position"}</span></div>
       <button class="close" id="sheet-close" aria-label="Close">×</button>`);
   $("sheet-close").onclick = closeSheet;
   setRun($("sheet-run"), r, now);
@@ -894,13 +1182,14 @@ function setView(view, dev) {
 }
 
 function writeHash() {
-  const h = S.view === "sequence" ? `#sequence${S.seqDev ? `-${S.seqDev}` : ""}` : "";
+  const h = S.view === "sequence" ? `#sequence${S.seqDev ? `-${S.seqDev}` : ""}` : S.layout === "map" ? "#map" : "";
   if (location.hash !== h) history.replaceState(null, "", h || location.pathname + location.search);
 }
 
 function readHash() {
-  const m = /^#(swarm|sequence)(?:-([0-9A-Fa-f]{16}))?$/.exec(location.hash);
+  const m = /^#(swarm|sequence|map)(?:-([0-9A-Fa-f]{16}))?$/.exec(location.hash);
   if (!m) return;
+  if (m[1] === "map") { setLayout("map"); return setView("swarm"); }
   if (m[1] === "sequence") S.seqDev = m[2] ? m[2].toUpperCase() : null;
   setView(m[1], S.seqDev);
 }
@@ -987,6 +1276,8 @@ async function connectBroker() {
     S.swarms.add(swarm);
     if (kind === "robots") return handleRobots(swarm, msg);
     if (kind === "seq") return handleSeq(swarm, msg);
+    if (kind === "zones") return handleZones(swarm, msg);
+    if (kind === "pos") return handle(msg, true, swarm);
     handle(msg, kind === "last", swarm);
   });
 }
@@ -1014,29 +1305,38 @@ function handleRobots(swarm, msg) {
 /* ------------------------------------------------------------------ demo: 5 simulated robots */
 function demoAt(ms, fn) { S.demoTimers.push(setTimeout(fn, ms)); }
 
-function demoRobot(dev, delay) {
+function demoRobot(dev, delay, startPos) {
   const D = APP.demo;
   let session = Math.floor(Math.random() * 200);
   let run = 1;
   const emit = (e) => handle({ v: 1, t: Date.now(), dev, ...e });
   const rnd = (a, b) => a + Math.random() * (b - a);
   let busy = false;
-  const one = () => {
-    if (busy) return;
+  // zone: a zone request for that zone (the robot was dragged to its line), else a Run trigger
+  const one = (zone) => {
+    if (!zone && (S.demoZone.get(dev) || "free") !== "free") return; // Run is ignored inside the zone
+    if (busy) { if (zone) demoAt(600, () => one(zone)); return; }
     busy = true;
     const s = (session++ & 0xff).toString(16).toUpperCase().padStart(2, "0");
     const hostCpu1 = +rnd(1.8, 2.6).toFixed(2), hostCpu2 = +rnd(0.6, 1.2).toFixed(2);
-    const lost = Math.random() < D.m2LossRate;
-    const fail = !lost && Math.random() < D.failRate;
+    const allowed = !zone || (S.zones && S.zones.zones[0].allow.includes(dev));
+    const lost = !zone && Math.random() < D.m2LossRate;
+    const fail = zone ? !allowed : !lost && Math.random() < D.failRate;
     const robotCpu = Math.round(rnd(398, 408));
     // DEMO sample bytes (APP.demo.sample), framed with this simulated session byte
     const X = D.sample;
     const fr = (kind, body) => `ed0${kind}${s.toLowerCase()}${body}`;
     const nonce = s;
     let t = 0;
-    emit({ ev: "trigger", nonce, all: false, dir: "down", frame: `ed10${nonce.toLowerCase()}` });
-    demoAt((t += 300), () => emit({ s, run, ev: "robot_trigger", nonce }));
-    demoAt((t += 120), () => emit({ s, ev: "m1", size: D.sizes[0], dir: "up", frame: fr(1, X.m1) }));
+    if (zone) {
+      // robot side: purple at once (the zone request), then message_1 in a zone frame [0xED, 0x11, s, zone id, ...]
+      emit({ s, ev: "zone_request", zone });
+      demoAt((t += 300), () => emit({ s, ev: "m1", size: D.sizes[0], dir: "up", frame: `ed11${s.toLowerCase()}01${X.m1}` }));
+    } else {
+      emit({ ev: "trigger", nonce, all: false, dir: "down", frame: `ed10${nonce.toLowerCase()}` });
+      demoAt((t += 300), () => emit({ s, run, ev: "robot_trigger", nonce }));
+      demoAt((t += 120), () => emit({ s, ev: "m1", size: D.sizes[0], dir: "up", frame: fr(1, X.m1) }));
+    }
     demoAt((t += 4), () => emit({ s, ev: "m2", size: D.sizes[1], cpu_ms: hostCpu1, dir: "down", frame: fr(2, X.m2) }));
     if (lost) {
       demoAt((t += 3000), () => emit({ s, run, ev: "robot_resend", msg: 1, n: 2, of: 4 }));
@@ -1046,36 +1346,98 @@ function demoRobot(dev, delay) {
     demoAt(m3, () => emit({ s, ev: "m3", size: D.sizes[2], dir: "up", frame: fr(3, X.m3) }));
     const hostMs = m3 - 420 - (lost ? 3264 : 0);
     if (fail) {
-      demoAt((t += 2), () => emit({ s, ev: "fail", reason: "message_3 rejected", at: 3, dir: "down", frame: `ed0f${s.toLowerCase()}03` }));
+      demoAt((t += 2), () => emit({ s, ev: "fail", reason: zone ? "not on the allow list" : "message_3 rejected", at: 3, dir: "down", frame: `ed0f${s.toLowerCase()}03`, kid: dev, bind: "ok" }));
+      if (zone) demoAt((t += 1), () => emit({ s, ev: "refused", zone, reason: "not on the allow list", kid: dev }));
       demoAt((t += 520), () => emit({ s, run, ev: "robot_fail", reason: "host error 3" }));
+      if (zone) demoAt(t + 10, () => demoZoneResult(dev, false));
     } else {
       const key = X.key;
       demoAt((t += 2), () => emit({ s, ev: "m4", size: D.sizes[3], dir: "down", frame: fr(4, X.m4) }));
       demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: hostMs, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key, kid: dev, pk: dev.slice(0, 8).toLowerCase(), bind: "ok", prk_out: X.prk_out, oscore_secret: X.oscore_secret, oscore_salt: X.oscore_salt }));
       const robotT = Math.round(m3 + rnd(480, 600));
+      if (zone) demoAt((t += 1), () => emit({ s, ev: "session_open", zone, kid: dev }));
       demoAt((t += Math.round(rnd(500, 600))), () => emit({ s, run, ev: "robot_ok", sizes: D.sizes, tx: lost ? "2/1" : "1/1", t_ms: robotT, cpu_ms: robotCpu, key }));
+      if (zone) demoAt(t + 10, () => demoZoneResult(dev, true, s));
     }
     run++;
     demoAt(t + 50, () => { busy = false; });
   };
   S.demoRun.set(dev, one);
   // join, then one press each to start, then a simulated press now and then
-  demoAt(delay, () => { const r = robot(dev); r.present = true; r.ident = { kid: dev, pk: dev.slice(0, 8).toLowerCase(), derive_ms: 93 }; render(); });
+  S.demoZoneRun.set(dev, (zone) => one(zone));
+  demoAt(delay, () => {
+    const r = robot(dev);
+    r.present = true;
+    r.ident = { kid: dev, pk: dev.slice(0, 8).toLowerCase(), derive_ms: 93 };
+    if (startPos) setPos(r, { x: startPos[0], y: startPos[1], pos_src: "sim" }, Date.now());
+    render();
+  });
   demoAt(delay + 900, one);
   const again = () => { one(); demoAt(rnd(D.periodMs[0], D.periodMs[1]) * 2, again); };
   demoAt(delay + 900 + rnd(D.periodMs[0], D.periodMs[1]) * 2, again);
 }
 
+/* Demo map scenario: the zones of APP.demo.zones, every demo robot allowed except robots[1]. A robot dragged
+ * to the zone line runs a simulated zone handshake (purple, then green and a billed session, or red and
+ * refused); dragged out, it closes the session (a billing row) and turns blue. */
+function demoSetpos(dev, x, y) {
+  const r = S.robots.get(dev);
+  if (!r || !S.zones) return;
+  handle({ v: 1, t: Date.now(), dev, ev: "pos", x, y, pos_src: "sim" });
+  const z = S.zones.zones[0];
+  const state = S.demoZone.get(dev) || "free";
+  if (state === "free" && inRect(growRect(z.rect, z.margin_mm), x, y)) {
+    S.demoZone.set(dev, "requesting");
+    const go = S.demoZoneRun.get(dev);
+    if (go) go(z.name);
+  } else if (state === "in" && !inRect(growRect(z.rect, z.margin_mm + z.hysteresis_mm), x, y)) demoLeave(dev);
+}
+
+function demoZoneResult(dev, ok, s) {
+  S.demoZone.set(dev, "in");
+  S.demoSession.set(dev, s);
+  const r = S.robots.get(dev), z = S.zones && S.zones.zones[0];
+  if (!r || !z || !r.pos) return;
+  if (!inRect(growRect(z.rect, z.margin_mm + z.hysteresis_mm), r.pos.x, r.pos.y)) return demoLeave(dev); // carried out meanwhile
+  // refused and still sitting in the station: the charger flags an intrusion a few seconds later
+  if (!ok) demoAt(3000, () => {
+    const p = r.pos;
+    if (S.demoZone.get(dev) === "in" && p && inRect(z.rect, p.x, p.y)) handle({ v: 1, t: Date.now(), dev, ev: "intrusion", zone: z.name, x: p.x, y: p.y });
+  });
+}
+
+function demoLeave(dev) {
+  const t = Date.now();
+  const o = S.zones.open.find((x) => x.dev === dev);
+  if (o) handle({ v: 1, t, dev, ev: "session_close", s: o.s, zone: o.zone, kid: o.kid, why: "left", dur_s: +((t - o.start_ms) / 1000).toFixed(1) });
+  handle({ v: 1, t, dev, ev: "zone_left", zone: S.zones.zones[0].name });
+  S.demoZone.set(dev, "free");
+}
+
 function startDemo() {
-  APP.demo.robots.forEach((dev, i) => demoRobot(dev, 400 + i * 1100 + Math.random() * 500));
+  const D = APP.demo;
+  S.zones = {
+    swarm: null,
+    field: { ...D.zones.field },
+    zones: D.zones.zones.map((z) => ({ ...z, allow: D.robots.filter((_, i) => i !== 1) })),
+    open: [], closed: [], intruding: [], refused: [],
+  };
+  D.robots.forEach((dev, i) => demoRobot(dev, 400 + i * 1100 + Math.random() * 500, D.pos[i]));
+  layout();
 }
 function stopDemo() {
   S.demoTimers.forEach(clearTimeout);
   S.demoTimers = [];
   S.demoRun.clear();
+  S.demoZoneRun.clear();
+  S.demoZone.clear();
+  S.demoSession.clear();
 }
 
 function resetSwarm() {
+  S.zones = null;
+  for (const st of S.setpos.values()) clearTimeout(st.timer);
+  S.setpos.clear();
   S.robots.clear();
   S.order = [];
   S.pulses.forEach((p) => p.done());
@@ -1112,6 +1474,7 @@ function setLayout(l) {
   S.layout = l;
   $("layout-grid").setAttribute("aria-pressed", l === "grid");
   $("layout-map").setAttribute("aria-pressed", l === "map");
+  if (S.view === "swarm") writeHash();
   if (S.geom) layout();
 }
 
@@ -1122,6 +1485,7 @@ function boot() {
   $("subtitle").textContent = T.subtitle;
   $("srv-name").innerHTML = T.server;
   $("demo-banner").innerHTML = T.demoBanner;
+  $("sim-banner").innerHTML = T.map.simBanner;
   $("hint-demo").textContent = T.hintButton;
   $("feed-title").textContent = T.feedTitle;
   $("footer").innerHTML = T.footer;

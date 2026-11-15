@@ -35,18 +35,20 @@
     </div>
     <div class="seg swarm-only" role="group" aria-label="Layout">
       <button id="layout-grid" aria-pressed="true">Grid</button>
-      <button id="layout-map" aria-pressed="false" disabled title="Needs robot positions (LH2)">Map</button>
+      <button id="layout-map" aria-pressed="false" disabled title="Needs the charging zones or robot positions">Map</button>
     </div>
     <span class="spacer"></span>
     <button class="run" id="run-all" disabled>Run all</button>
   </div>
 
   <div class="demo-banner" id="demo-banner"></div>
+  <div class="sim-banner swarm-only" id="sim-banner"></div>
   <div class="hint" id="hint"><span id="hint-text"></span><button id="hint-demo"></button></div>
 
   <section class="stats" id="stats" aria-label="Swarm stats"></section>
 
   <section class="stage" id="stage" aria-label="Robots and the host responder">
+    <svg class="arena" id="arena" aria-hidden="true"></svg>
     <svg class="links" id="links" aria-hidden="true"></svg>
     <div class="node server" id="server">
       <div class="box">
@@ -72,6 +74,8 @@
   </section>
 
   <div class="legend" id="legend"></div>
+
+  <section class="billing swarm-only" id="billing" aria-label="Charging sessions" hidden></section>
 
   <h2 id="feed-title"></h2>
   <ul class="feed" id="feed"></ul>
