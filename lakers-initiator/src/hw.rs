@@ -54,7 +54,7 @@ pub mod led {
     pub enum Color {
         Off,
         Blue,
-        Yellow,
+        Purple,
         Green,
         Red,
     }
@@ -80,7 +80,7 @@ pub mod led {
         let (r, g, b) = match color {
             Color::Off => (false, false, false),
             Color::Blue => (false, false, true),
-            Color::Yellow => (true, true, false),
+            Color::Purple => (true, false, true),
             Color::Green => (false, true, false),
             Color::Red => (true, false, false),
         };

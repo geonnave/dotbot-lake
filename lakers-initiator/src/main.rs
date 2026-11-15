@@ -18,7 +18,7 @@
 //! kept: it is the host's key confirmation and the only acknowledgement of
 //! message_3, so without it the robot could not tell a lost message_3 from a
 //! completed handshake. The result goes out over `swarmit_log_data`, and the
-//! RGB LED shows it: yellow while running, then green on success or red on
+//! RGB LED shows it: purple while running, then green on success or red on
 //! failure, held until the next trigger. Off while not joined.
 //!
 //! Credentials: CRED_I is this robot's own identity, derived at boot from its
@@ -397,7 +397,7 @@ fn main() -> ! {
 
         run += 1;
         session = session.wrapping_add(1);
-        led::set(Color::Yellow);
+        led::set(Color::Purple);
         log!(app, "hs {} s={:02X}: trigger {:02X}", run, session, nonce);
 
         match app.handshake(run, session) {
