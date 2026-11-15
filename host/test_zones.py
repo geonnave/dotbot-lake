@@ -142,7 +142,8 @@ def test_allowed_robot_gets_a_billed_session():
     assert ch.open[ROBOT].kid == f"{ROBOT:016X}"
     clock.t += 42.0
     assert ch.handle(ROBOT, encode(KIND_ZONE_EXIT, 0x10, b"\x01")) is None
-    close = events[-1]
+    close, left = events[-2:]
+    assert left == {"dev": f"{ROBOT:016X}", "ev": "zone_left", "zone": "charger"}
     assert (close["ev"], close["why"], close["dur_s"], close["kid"]) == ("session_close", "left", 42.0, f"{ROBOT:016X}")
     assert ROBOT not in ch.open and len(ch.closed) == 1
     # a second exit, or one for another session, does nothing
@@ -253,7 +254,7 @@ def test_intrusion_from_status():
     # right after its session closed, a lagging STATUS inside is not an intrusion either
     ch.handle(ROBOT, encode(KIND_ZONE_EXIT, 0x11, b"\x01"))
     ch.on_status(ROBOT, status(1500, 1400))
-    assert evs(events)[-1] == "session_close"
+    assert evs(events)[-2:] == ["session_close", "zone_left"]
     clock.t += 10
     ch.on_status(ROBOT, status(1500, 1400))
     assert evs(events)[-1] == "intrusion"
@@ -272,7 +273,7 @@ def test_status_closes_a_session_the_robot_did_not_close():
     assert ROBOT in ch.open
     clock.t += 1
     ch.on_status(ROBOT, status(500, 1400))
-    assert ROBOT not in ch.open and events[-1]["why"] == "status"
+    assert ROBOT not in ch.open and events[-2]["why"] == "status" and events[-1]["ev"] == "zone_left"
 
 
 def test_zone_events_pass_events_clean():
@@ -285,7 +286,7 @@ def test_zone_events_pass_events_clean():
     ch.handle(ROBOT, encode(KIND_ZONE_EXIT, 0x13, b"\x01"))
     ch.on_status(OTHER, status(1500, 1400))
     zone_handshake(ch, OTHER, 0x14)
-    assert set(evs(events)) == {"zone_request", "session_open", "session_close", "intrusion", "refused"}
+    assert set(evs(events)) == {"zone_request", "session_open", "session_close", "zone_left", "intrusion", "refused"}
     for e in events:
         assert clean(e) == e, e
 
@@ -295,7 +296,7 @@ def test_hand_carried_story():
     events = []
     ch, (a, b, c), _clock = story(zones, on_event=events.append)
     assert a.led == "blue" and b.led == "red"
-    assert [e["ev"] for e in events if e["dev"] == f"{a.dev:016X}"] == ["zone_request", "session_open", "session_close"]
+    assert [e["ev"] for e in events if e["dev"] == f"{a.dev:016X}"] == ["zone_request", "session_open", "session_close", "zone_left"]
     assert [e["ev"] for e in events if e["dev"] == f"{b.dev:016X}"] == ["zone_request", "refused", "intrusion"]
     assert [e["ev"] for e in events if e["dev"] == f"{c.dev:016X}"] == ["intrusion"]
     assert [(s.kid, s.why) for s in ch.closed] == [(f"{a.dev:016X}", "left")]
@@ -338,7 +339,8 @@ def test_setpos_command_checks_and_rate():
     frames, events, line = sp.command(cmd(x=1600), known)
     assert frames == [] and events[0]["x"] == 1600 and line.endswith("(coalesced)")
     assert sp.due() == []
-    clock.t += 0.2
+    clock.t += sp.min_gap_s
+    assert sp.due(busy=lambda d: d == ROBOT) == []  # its zone handshake runs: held back
     assert [decode_setpos(f) for _d, f in sp.due()] == [(1600, 1400)]
     assert sp.due() == []
     # refreshed every refresh_s, below the robot's 30 s TTL
@@ -383,7 +385,8 @@ def test_intrusion_waits_for_the_robot_to_ask():
     ch.on_position(OTHER, 1500, 1400)  # 3 s inside after the refusal: flagged
     assert evs(events)[-1] == "intrusion"
     assert ch.state()["intruding"] == [{"dev": f"{OTHER:016X}", "zone": "charger"}]
-    ch.on_position(OTHER, 300, 300)  # carried out: both flags clear
+    ch.on_position(OTHER, 300, 300)  # carried out: both flags clear, and the host says it left
+    assert events[-1] == {"dev": f"{OTHER:016X}", "ev": "zone_left", "zone": "charger"}
     st = ch.state()
     assert st["intruding"] == [] and st["refused"] == []
 

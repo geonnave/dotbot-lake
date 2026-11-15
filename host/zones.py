@@ -50,6 +50,10 @@ Events (one dict each, to `on_event`; events.py publishes them):
     session_close  dev, s, zone, kid, why, dur_s
                                           why = left (robot said so), status (seen
                                           outside), superseded (asked again)
+    zone_left      dev, zone              the robot is out (session closed as left or
+                                          status, or a refused robot seen outside): its
+                                          LED is blue again. The robot logs the same, but a
+                                          log line can be lost on the radio
     intrusion      dev, zone, x, y        inside the rectangle, no session
                                           (`intrude_after_s`, default 0)
 
@@ -364,6 +368,8 @@ class Charger:
         self._event(
             "session_close", src, s=f"{sess.s:02X}", zone=sess.zone, kid=sess.kid, why=why, dur_s=sess.dur_s
         )
+        if why != "superseded":
+            self._event("zone_left", src, zone=sess.zone)
         if self.billing_log:
             with open(self.billing_log, "a", encoding="utf-8") as f:
                 f.write(json.dumps(sess.record()) + "\n")
@@ -389,6 +395,7 @@ class Charger:
             if refused is not None and refused[0] == zone.name and not zone.exit_area.contains(x, y):
                 self.refused_now.pop(src, None)
                 self.version += 1
+                self._event("zone_left", src, zone=zone.name)
             if zone.rect.contains(x, y):
                 billed = sess is not None and sess.zone == zone.name
                 if billed or requesting:
@@ -413,6 +420,10 @@ class Charger:
                     if now - t0 >= self.close_after_s:
                         self._close(src, "status")
 
+
+    def busy(self, src: int) -> bool:
+        """A zone handshake of this robot is running."""
+        return any(k[0] == src for k in self.pending)
 
     def robot_left(self, src: int) -> None:
         """The robot logged that it left a zone (its LED is blue again)."""

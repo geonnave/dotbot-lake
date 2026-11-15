@@ -293,6 +293,7 @@ def main():
 
     f = charger.field_rect if charger is not None and charger.field_rect else None
     simpos = SimPositions(field_rect=(f["x"], f["y"], f["w"], f["h"])) if f else SimPositions()
+    busy = charger.busy if charger is not None else (lambda _dev: False)
     real_pos: dict[int, tuple[int, int, float]] = {}  # robot -> last published STATUS position, time
     handler = charger or sessions
     send = None
@@ -311,7 +312,7 @@ def main():
     def on_command(cmd: dict):
         with lock:
             if isinstance(cmd, dict) and cmd.get("cmd") == "setpos":
-                frames, events, line = simpos.command(cmd, known_now())
+                frames, events, line = simpos.command(cmd, known_now(), busy)
             else:
                 frames, events, line = triggers.command(cmd, known_now())
         if not line.endswith("(coalesced)"):
@@ -386,7 +387,7 @@ def main():
         while True:
             time.sleep(0.1)
             with lock:
-                frames = simpos.due()
+                frames = simpos.due(busy)
             for dst, frame in frames:
                 send(dst, frame)
             if time.monotonic() < next_second:

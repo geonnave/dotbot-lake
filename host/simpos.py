@@ -15,9 +15,11 @@ position expires on the robot 30 s after its last frame.
 Host side:
 
 - Only robots the host knows of, and positions inside the field grown by
-  `slack_mm`. At most one frame per robot per `min_gap_s` (5/s): a faster
-  command is not dropped but coalesced, the latest one goes out when its turn
-  comes (`due()`), so a drop at the end of a fast drag always lands.
+  `slack_mm`. At most one frame per robot per `min_gap_s` (0.4 s: the downlink
+  has about one slot per robot per ~265 ms slotframe, and the handshake needs
+  some): a faster command is not dropped but coalesced, the latest one goes out
+  when its turn comes (`due()`), so a drop at the end of a fast drag always
+  lands. While the robot's zone handshake runs (`busy`), nothing is sent to it.
 - A held position is sent again every `refresh_s` (below the robot's 30 s TTL),
   so the robot keeps it while the page shows it.
 - Real wins here too: a robot whose secure-side STATUS position (LH2) is younger
@@ -61,7 +63,9 @@ class Held:
 class SimPositions:
     field_rect: tuple[int, int, int, int] = (0, 0, 2000, 2000)  # x, y, w, h (zones.toml `field`)
     slack_mm: int = 200
-    min_gap_s: float = 0.2  # 5 frames/s per robot
+    # One frame per robot per 0.4 s: a node gets about one downlink slot per slotframe (~265 ms), and
+    # setpos frames must leave room for the zone handshake's message_2 and message_4.
+    min_gap_s: float = 0.4
     refresh_s: float = 10.0  # resend a held position (the robot's TTL is 30 s)
     real_wins_s: float = 3.0  # STATUS is 1 Hz: a real position this recent shadows the sim
     max_per_s: int = 40  # all robots together
@@ -74,7 +78,7 @@ class SimPositions:
         now = self.clock() if now is None else now
         return now - self.real_at.get(dev, float("-inf")) < self.real_wins_s
 
-    def command(self, cmd: dict, known) -> tuple[list[tuple[int, bytes]], list[dict], str]:
+    def command(self, cmd: dict, known, busy=lambda _dev: False) -> tuple[list[tuple[int, bytes]], list[dict], str]:
         """(frames as (destination, frame), events, log line) for one setpos command."""
         if not isinstance(cmd, dict) or cmd.get("cmd") != "setpos":
             return [], [], f"cmd: ignored {str(cmd)[:60]}"
@@ -109,7 +113,7 @@ class SimPositions:
         else:
             h.x, h.y, h.dirty = x, y, True
         event = {"dev": f"{dev:016X}", "ev": "pos", "x": x, "y": y, "pos_src": "sim"}
-        frames = self._flush(dev, h, now)
+        frames = [] if busy(dev) else self._flush(dev, h, now)
         line = f"setpos: {dev:016X} ({x}, {y})" + ("" if frames else " (coalesced)")
         return frames, [event], line
 
@@ -119,12 +123,12 @@ class SimPositions:
         h.sent, h.sent_at, h.dirty = (h.x, h.y), now, False
         return [(dev, encode_setpos(h.x, h.y))]
 
-    def due(self) -> list[tuple[int, bytes]]:
+    def due(self, busy=lambda _dev: False) -> list[tuple[int, bytes]]:
         """Frames to send now: coalesced updates whose turn came, and refreshes."""
         now = self.clock()
         out = []
         for dev, h in list(self.held.items()):
-            if self.real_recent(dev, now):
+            if self.real_recent(dev, now) or busy(dev):
                 continue
             if h.dirty or now - h.sent_at >= self.refresh_s:
                 h.dirty = True
