@@ -771,8 +771,11 @@ function stepHtml(step, t0, now) {
   const fail = f.kind === 15;
   const tone = fail ? "fail" : step.resend ? "resend" : f.kind === 16 ? "trigger" : step.dir;
   const fresh = step.showAt && now - step.showAt < APP.timing.seqNewMs ? " new" : "";
-  const rows = f.fields.map((x) => `
-      <div class="fld${x.cls ? ` ${x.cls}` : ""}${x.sub ? " sub" : ""}">
+  /* short fields pack side by side; one with no short neighbour keeps its full-width row */
+  const small = f.fields.map((x) => !x.head && !x.sub && ((x.hdr || "") + " " + (x.body || "")).trim().split(/\s+/).length <= 8);
+  const isShort = (i) => small[i] && (small[i - 1] || small[i + 1]);
+  const rows = f.fields.map((x, i) => `
+      <div class="fld${x.cls ? ` ${x.cls}` : ""}${x.sub ? " sub" : ""}${isShort(i) ? " short" : " long"}">
         <div class="fk"><b>${esc(x.name)}</b><span>${esc(x.note || "")}</span></div>
         <code>${x.hdr ? `<i>${x.hdr}</i>${x.body ? " " : ""}` : ""}${x.body}</code>
       </div>`).join("");
