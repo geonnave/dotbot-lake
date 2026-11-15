@@ -209,6 +209,20 @@ def test_asking_again_supersedes_the_open_session():
     assert events[2]["why"] == "superseded" and ch.open[ROBOT].s == 0x61
 
 
+def test_billing_log_reloads_after_a_restart():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "billing.jsonl")
+        ch, _events, _logs, clock = charger(billing_log=path)
+        zone_handshake(ch, ROBOT, 0x41)
+        clock.t += 7
+        ch.handle(ROBOT, encode(KIND_ZONE_EXIT, 0x41, b"\x01"))
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("not json\n")
+        again, _e, _l, _c = charger(billing_log=path)
+        again.load_billing()
+        assert [(c["kid"], c["dur_s"], c["why"]) for c in again.state()["closed"]] == [(f"{ROBOT:016X}", 7.0, "left")]
+
+
 def test_billing_log_file():
     with tempfile.TemporaryDirectory() as d:
         log = os.path.join(d, "billing.jsonl")

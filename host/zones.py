@@ -427,6 +427,25 @@ class Charger:
                         self._close(src, "status")
 
 
+    def load_billing(self) -> None:
+        """The last closed sessions from the billing log, so the page's list survives a restart."""
+        if not self.billing_log:
+            return
+        try:
+            with open(self.billing_log, encoding="utf-8") as f:
+                lines = f.readlines()[-self.keep_closed:]
+        except OSError:
+            return
+        for line in lines:
+            try:
+                r = json.loads(line)
+                self.closed.append(Session(
+                    dev=int(r["dev"], 16), kid=r["kid"], zone=r["zone"], s=int(r["s"], 16),
+                    start=float(r["start"]), end=float(r["end"]), why=r.get("why"),
+                ))
+            except (ValueError, KeyError, TypeError):
+                continue
+
     def busy(self, src: int) -> bool:
         """A zone handshake of this robot is running."""
         return any(k[0] == src for k in self.pending)
@@ -499,6 +518,7 @@ def from_args(args, sessions, *, log=print, on_event=None, intrude_after_s=0.0) 
         sessions, zones, on_event=on_event, log=log, billing_log=args.billing_log,
         field_rect=parse_field(text), intrude_after_s=intrude_after_s,
     )
+    charger.load_billing()
     for z in zones.values():
         allow = ", ".join(f"{a:016X}" for a in sorted(z.allow)) or "nobody"
         log(f"charger: zone {z.name} (id {z.id}) rect {z.rect}, allow {allow}")
