@@ -1,0 +1,3 @@
+[build]
+# nRF5340 application core (Cortex-M33 with FPU).
+target = "thumbv8m.main-none-eabihf"

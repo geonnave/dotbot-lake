@@ -1,0 +1,27 @@
+[package]
+name = "lakers-selftest"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "EDHOC initiator + responder loopback inside the swarmit sandbox on a DotBot"
+
+[dependencies]
+cortex-m = { workspace = true }
+cortex-m-rt = { workspace = true }
+panic-halt = "1.0"
+swarmit-nsc = { path = "../swarmit-nsc" }
+
+# lakers EDHOC state machine + software crypto backend. We depend on the
+# rustcrypto backend directly (not the lakers-crypto dispatch crate): the
+# dispatch crate's `rustcrypto` feature hardcodes OsRng (std), leaving no way to
+# inject an RNG. The backend's `Crypto<Rng>` takes any `RngCore + CryptoRng`.
+# lakers' `defmt` feature stays off: this app has no defmt logger, all output
+# goes over the swarmit log veneer.
+lakers = { path = "../lakers/lib", default-features = false }
+lakers-crypto-rustcrypto = { path = "../lakers/crypto/lakers-crypto-rustcrypto" }
+
+# ChaCha20 DRBGs, seeded once at boot from the swarmit RNG veneer. Must stay on
+# rand_core 0.6 to match lakers-crypto-rustcrypto.
+rand_chacha = { version = "0.3", default-features = false }
+
+hexlit = "0.5.3"

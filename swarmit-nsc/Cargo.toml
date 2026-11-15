@@ -1,0 +1,11 @@
+[package]
+name = "swarmit-nsc"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Bindings to the swarmit TrustZone non-secure-callable (NSC) veneers (swarmit 0.12.0)"
+
+[dependencies]
+
+[build-dependencies]
+ar = "0.9"

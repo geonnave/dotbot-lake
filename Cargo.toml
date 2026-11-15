@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["swarmit-nsc", "lakers-selftest"]
+# `lakers` is a git submodule with its own cargo workspace; the crates above
+# depend on it by path. Exclude it so this workspace does not claim its members.
+exclude = ["lakers"]
+
+[workspace.dependencies]
+cortex-m = { version = "0.7.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+
+[profile.release]
+debug = 2          # symbols stay in the ELF only, not in the .bin
+lto = "fat"
+opt-level = "s"
+codegen-units = 1

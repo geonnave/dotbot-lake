@@ -1,0 +1,23 @@
+# dotbot config for this project (pydotbot 0.34 format).
+#
+# Copy to `dotbot.toml` (gitignored) and fill in your own values. `dotbot`
+# reads ./dotbot.toml when run from this directory; `dotbot config show` prints
+# the resolved values and where each one came from.
+#
+# Topology: a DotBot v3 runs the swarmit sandbox host firmware (device under
+# test); an nRF5340-DK runs the mari gateway firmware. `conn` points at the
+# gateway: its USB serial port, or an MQTT broker the gateway is bridged to.
+
+# The mari gateway's USB serial port (Linux example; macOS: /dev/cu.usbmodemXXXX),
+# or a broker URL such as "mqtts://broker.example.org:8883".
+conn = "/dev/ttyACM0"
+
+# 16-bit hex swarm id, shared by the gateway and the robots. Written into the
+# firmware by `dotbot device flash ...`; required by `dotbot swarm` over MQTT.
+swarm_id = "0001"
+
+[fw]
+board = "dotbot-v3"
+
+# [device]
+# probe = "77"   # J-Link serial-number prefix, when several probes are attached
