@@ -26,7 +26,9 @@ swarmit 0.12.0.
 |---|---|
 | `lakers-selftest/` | The sandbox app: initiator + responder loopback. |
 | `lakers-initiator/` | The sandbox app: EDHOC initiator, talking to a host responder over mari. |
-| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `test_offline.py`. |
+| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `events.py` (live events for the web page), `test_offline.py`. |
+| `server/` | The responder as a backend on the deploy server: `start`, `requirements.txt`, and links to the `host/` files. |
+| `web/` | The live page, https://dotbot-lake.fedrecheski.com: `site/` (plain HTML, CSS, JS) and `build.py`. |
 | `swarmit-nsc/` | Rust bindings to the swarmit non-secure-callable (NSC) veneers, plus the vendored import library `cmse_veneers.o` (swarmit 0.12.0). |
 | `lakers/` | Git submodule, lake-rs/lakers pinned to `cac9ef7`. |
 | `scripts/build.sh` | Build + objcopy to `<crate>.bin` (default `lakers-selftest`). |
@@ -108,10 +110,39 @@ hs 1 s=A7: OK m1=37 m2=45 m3=19 m4=9 tx=1/1 t=<ms>ms cpu=<ms>ms key=8be685e2
 `key` is the first 4 bytes of SHA-256 of the OSCORE master secret and salt both
 sides derived: the two must match.
 
+## Live page and server backend
+
+https://dotbot-lake.fedrecheski.com shows the swarm live: one DotBot drawing per robot seen, its LED colour
+(off, yellow during a handshake, green on OK, red on failure), messages 1 to 4 travelling between the robot
+and the server with their sizes, swarm stats, and per-robot details (time, robot and host cpu, key
+fingerprint, resends, history). "Replay demo" plays 5 simulated robots, for showing it without hardware.
+
+The responder runs on the deploy server (`server/`, a systemd service there), so a Mac only needs the
+gateway bridge. On the Mac, with the gateway DK on USB:
+
+```sh
+dotbot run gateway -p <serial port of the DK> -m mqtts://mqtt.fedrecheski.com:8883
+```
+
+(the broker login comes from your `dotbot.toml` `[login]` or `DOTBOT_MQTT_USER` / `DOTBOT_MQTT_PASS`, as for
+`dotbot swarm`). Flash and start the robot as above; the server answers every robot of swarm A001.
+
+To run the responder on your own computer instead, stop the server's first (only one responder per
+swarm), then start yours with `--publish` so the page still updates:
+
+```sh
+ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'
+python host/responder.py --publish                  # conn and swarm_id from dotbot.toml
+ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterwards, back to the server
+```
+
+`--publish` sends only the robot address, session, message sizes, timings and the 4-byte key fingerprint
+(`host/events.py`), never the derived secrets; `-v` prints those locally.
+
 ## Next steps
 
-1. Validate phase 2 on hardware.
-2. A demo built on that.
+1. Robot positions (LH2) on the page's map layout.
+2. Per-robot identities.
 
 ## Credits
 
