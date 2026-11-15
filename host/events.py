@@ -18,6 +18,8 @@ Topics, on the same broker the responder uses (`<swarm>` = swarm_id, or "any"):
     dotbot-lake/<swarm>/zones       the charger's state (host/zones.py Charger.state()),
                                     retained: field, zones, allow lists, open and closed
                                     sessions, intruders, refused robots
+    dotbot-lake/<swarm>/lock        retained turn lock (host/turnlock.py): {viewers, holder, queue}
+    dotbot-lake/<swarm>/lockev      {"ev": "rejected", "cid", "why"}, not retained
     dotbot-lake/<swarm>/cmd         read by the responder: {"cmd": "handshake",
                                     "target": "<dev>" | "all"} (edhoc_frame.Triggers) and
                                     {"cmd": "setpos", "target": "<dev>", "x": mm, "y": mm}
@@ -283,6 +285,18 @@ class EventPublisher:
             return
         self.zones_payload = payload
         self.client.publish(f"{self.base}/zones", payload, qos=1, retain=True)
+
+    def publish_lock(self, state: dict) -> None:
+        """Retained turn-lock state (host/turnlock.py); sent only on change."""
+        payload = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        if payload == getattr(self, "lock_payload", None):
+            return
+        self.lock_payload = payload
+        self.client.publish(f"{self.base}/lock", payload, qos=1, retain=True)
+
+    def publish_lock_event(self, event: dict) -> None:
+        """A turn-lock notice for one viewer, e.g. {"ev": "rejected", "cid", "why"}; not retained."""
+        self.client.publish(f"{self.base}/lockev", json.dumps(event, separators=(",", ":")), qos=0)
 
     def publish(self, event: dict) -> None:
         event = clean({"v": 1, "t": int(time.time() * 1000), **event}, secrets=self.secrets)

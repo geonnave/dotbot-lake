@@ -30,6 +30,21 @@ const APP = {
     runAll: "Run all",
     runWait: "Sent",
     runHint: "Robots wait idle until you press Run.",
+    // shared turn lock (host/turnlock.py): with 2+ viewers, one action per turn
+    lock: {
+      you: "You are",
+      viewers: (n) => `${n} viewer${n === 1 ? "" : "s"}`,
+      free: "free mode, no lock",
+      grab: "Grab the lock",
+      queued: "In the queue",
+      yourTurn: "Your turn!",
+      oneAction: "one Run, Run all or drag",
+      holds: (name, s) => `<b>${name}</b> has the lock, ${s} s`,
+      nobody: "Lock is free",
+      pos: (i, n) => `you are #${i} · ${n} waiting`,
+      waiting: (n) => `${n} waiting`,
+      rejected: "Not your turn: grab the lock first",
+    },
     feedTitle: "Recent handshakes",
     feedNone: "Finished handshakes appear here.",
     stats: ["robots", "OK now", "success", "median"],
@@ -88,7 +103,10 @@ const APP = {
   },
   broker: {
     viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
-    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots", "dotbot-lake/+/seq/+", "dotbot-lake/+/pos/+", "dotbot-lake/+/zones"],
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots", "dotbot-lake/+/seq/+", "dotbot-lake/+/pos/+", "dotbot-lake/+/zones", "dotbot-lake/+/lock", "dotbot-lake/+/lockev"],
+    keepaliveS: 5, // the broker publishes our will ({"cmd": "bye"}) about 5 to 8 s after an abrupt drop
+    helloMs: 30000, // presence re-sent this often (the responder drops a silent viewer after 75 s)
+    idleS: 20, // the responder passes the lock after this long without an action
     cmdGapMs: 2000, // per robot; the responder enforces its own limits too
     cmdAllGapMs: 5000,
     setposGapMs: 250, // while dragging: at most one setpos per robot this often (the responder allows 5/s)
@@ -231,6 +249,14 @@ const S = {
   demoZone: new Map(), // demo only: dev -> "free" | "requesting" | "in"
   demoZoneRun: new Map(), // demo only: dev -> run a zone request
   demoSession: new Map(),
+  cid: Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6), // this page, for the turn lock
+  name: `${["Otter", "Heron", "Lynx", "Gecko", "Puffin", "Tapir", "Koala", "Marten", "Ibis", "Capybara", "Toucan", "Bison"][Math.floor(Math.random() * 12)]} ${10 + Math.floor(Math.random() * 90)}`,
+  lockSwarm: null, // the swarm our will message and presence go to
+  lock: null, // retained .../lock: { viewers, holder: {cid, name, expires}, queue: [{cid, name}] }
+  lockAt: 0, // local time the holder last changed (fallback for a skewed clock)
+  lockKey: "",
+  lockUsed: "", // holder key whose one action this page already spent
+  rejectedAt: 0,
 };
 
 function robot(dev) {
@@ -619,7 +645,7 @@ function renderBilling(now) {
  * setposGapMs per robot, and the drop position always goes out last. A robot with a fresh LH2 position is
  * not draggable: the real position wins. */
 function draggable(r, now) {
-  return canRun() && !(r.pos && r.pos.src === "lh2" && now - r.pos.t < APP.map.lh2FreshMs);
+  return canAct() && !(r.pos && r.pos.src === "lh2" && now - r.pos.t < APP.map.lh2FreshMs);
 }
 
 function dragStart(e, dev) {
@@ -658,7 +684,7 @@ function dragStart(e, dev) {
     r.dropAt = Date.now();
     r.dropPos = { x: r.pos.x, y: r.pos.y };
     n.el._dragged = Date.now(); // the click that follows is not a tap
-    sendSetpos(r, r.pos.x, r.pos.y);
+    sendSetpos(r, r.pos.x, r.pos.y, true); // the drop: in lock mode, this is the turn's one action
     layout();
   };
   n.el.addEventListener("pointermove", move);
@@ -666,10 +692,10 @@ function dragStart(e, dev) {
   n.el.addEventListener("pointercancel", up);
 }
 
-function sendSetpos(r, x, y) {
+function sendSetpos(r, x, y, final) {
   let st = S.setpos.get(r.dev);
   if (!st) { st = { last: 0, timer: null, pending: null }; S.setpos.set(r.dev, st); }
-  st.pending = { x, y };
+  st.pending = { x, y, final: !!final };
   const flush = () => {
     st.timer = null;
     if (!st.pending) return;
@@ -679,7 +705,9 @@ function sendSetpos(r, x, y) {
     if (S.mode === "demo") demoSetpos(r.dev, p.x, p.y);
     else if (S.client && S.client.connected) {
       const swarms = r.swarm ? [r.swarm] : S.zones && S.zones.swarm ? [S.zones.swarm] : [...S.swarms];
-      for (const sw of swarms) S.client.publish(`dotbot-lake/${sw}/cmd`, JSON.stringify({ cmd: "setpos", target: r.dev, x: p.x, y: p.y, t: Date.now() }));
+      const body = { cmd: "setpos", target: r.dev, x: p.x, y: p.y, cid: S.cid, t: Date.now() };
+      if (p.final) { body.final = true; spendTurn(); }
+      for (const sw of swarms) S.client.publish(`dotbot-lake/${sw}/cmd`, JSON.stringify(body));
     }
   };
   const wait = st.last + APP.broker.setposGapMs - Date.now();
@@ -842,7 +870,7 @@ function render() {
   renderBilling(now);
   $("empty").textContent = S.robots.size ? "" : APP.text.empty[S.mode];
   const allBtn = $("run-all");
-  allBtn.disabled = !canRun() || !S.robots.size || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs;
+  allBtn.disabled = !canAct() || !S.robots.size || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs;
   allBtn.textContent = now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs ? APP.text.runWait : APP.text.runAll;
 
   // stats
@@ -872,6 +900,7 @@ function render() {
   $("hint").classList.toggle("show", showHint);
   if (showHint) $("hint-text").textContent = resp === "off" ? `${APP.text.hintNoData} ${APP.text.hintOffline}` : APP.text.hintNoData;
 
+  renderLock(now);
   renderFeed(now);
   if (S.selected) renderSheet(now);
   if (S.view === "sequence") renderSeqView(now);
@@ -939,7 +968,7 @@ function renderSheet(now) {
 
 function setRun(btn, r, now) {
   const cool = now - (S.cmdAt.get(r.dev) || 0) < APP.broker.cmdGapMs;
-  btn.disabled = !(canRun() && !cool && robotState(r, now).state !== "running");
+  btn.disabled = !(canAct() && !cool && robotState(r, now).state !== "running");
   btn.textContent = cool ? APP.text.runWait : APP.text.run;
 }
 
@@ -1206,13 +1235,94 @@ function canRun() {
 }
 
 function sendCmd(swarm, target) {
-  S.client.publish(`dotbot-lake/${swarm}/cmd`, JSON.stringify({ cmd: "handshake", target, t: Date.now() }));
+  S.client.publish(`dotbot-lake/${swarm}/cmd`, JSON.stringify({ cmd: "handshake", target, cid: S.cid, t: Date.now() }));
+}
+
+/* ------------------------------------------------------------------ turn lock (host/turnlock.py)
+ * One viewer: free mode. Two or more: only the lock holder's commands go through, one action per turn.
+ * The cid is not authenticated (public page): the responder's rate limits stay the real protection. */
+function lockOn() {
+  return S.mode === "live" && !!S.lock && S.lock.viewers >= 2;
+}
+
+function holderKey() {
+  const h = S.lock && S.lock.holder;
+  return h ? `${h.cid}:${h.expires}` : "";
+}
+
+function iHold() {
+  const h = S.lock && S.lock.holder;
+  return !!h && h.cid === S.cid && S.lockUsed !== holderKey();
+}
+
+function canAct() {
+  return canRun() && (!lockOn() || iHold());
+}
+
+function spendTurn() {
+  if (lockOn()) S.lockUsed = holderKey();
+}
+
+function lockLeft(now) {
+  const h = S.lock && S.lock.holder;
+  if (!h) return 0;
+  let left = (h.expires - now) / 1000;
+  if (left > APP.broker.idleS + 2 || left < -5) left = APP.broker.idleS - (now - S.lockAt) / 1000; // skewed clock
+  return Math.max(0, Math.ceil(left));
+}
+
+function sendLock(cmd) {
+  if (!S.client || !S.client.connected || !S.lockSwarm) return;
+  const body = { cmd, cid: S.cid };
+  if (cmd === "hello") body.name = S.name;
+  S.client.publish(`dotbot-lake/${S.lockSwarm}/cmd`, JSON.stringify(body));
+}
+
+function handleLock(swarm, kind, msg) {
+  if (swarm !== S.lockSwarm || !msg) return;
+  if (kind === "lockev") {
+    if (msg.ev === "rejected" && msg.cid === S.cid) { S.rejectedAt = Date.now(); render(); }
+    return;
+  }
+  S.lock = msg;
+  const key = holderKey();
+  if (key !== S.lockKey) { S.lockKey = key; S.lockAt = Date.now(); }
+  render();
+}
+
+function renderLock(now) {
+  const bar = $("lockbar");
+  const T = APP.text.lock, L = S.lock;
+  const show = S.mode === "live" && !!L && S.client && S.client.connected;
+  bar.hidden = !show;
+  if (!show) return;
+  const on = lockOn(), mine = on && iHold();
+  const queue = Array.isArray(L.queue) ? L.queue : [];
+  const qi = queue.findIndex((q) => q.cid === S.cid);
+  const h = L.holder;
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  let main, side = "";
+  if (!on) main = `${T.free}`;
+  else if (mine) main = `<b class="turn">${T.yourTurn}</b> ${lockLeft(now)} s · ${T.oneAction}`;
+  else if (h) main = T.holds(esc(h.name), lockLeft(now));
+  else main = T.nobody;
+  if (on && !mine) side = qi >= 0 ? T.pos(qi + 1, queue.length) : queue.length ? T.waiting(queue.length) : "";
+  bar.dataset.state = !on ? "free" : mine ? "mine" : "locked";
+  const rejected = now - S.rejectedAt < 4000;
+  setHtml($("lock-text"), `<span class="who">${T.you} <b>${esc(S.name)}</b> · ${T.viewers(L.viewers || 0)}</span>` +
+    `<span class="main">${main}${side ? ` · ${side}` : ""}</span>` + (rejected ? `<span class="rej">${T.rejected}</span>` : ""));
+  const btn = $("lock-grab");
+  const held = !!h && h.cid === S.cid;
+  btn.hidden = !on || held;
+  btn.disabled = qi >= 0;
+  btn.textContent = qi >= 0 ? T.queued : T.grab;
 }
 
 function runHandshake(dev) {
   const now = Date.now();
-  if (!canRun() || now - (S.cmdAt.get(dev) || 0) < APP.broker.cmdGapMs) return;
+  if (!canAct() || now - (S.cmdAt.get(dev) || 0) < APP.broker.cmdGapMs) return;
   S.cmdAt.set(dev, now);
+  spendTurn();
   if (S.mode === "demo") { const go = S.demoRun.get(dev); if (go) go(); }
   else {
     const r = S.robots.get(dev);
@@ -1224,8 +1334,9 @@ function runHandshake(dev) {
 
 function runAll() {
   const now = Date.now();
-  if (!canRun() || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs) return;
+  if (!canAct() || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs) return;
   S.cmdAt.set("all", now);
+  spendTurn();
   for (const dev of S.order) S.cmdAt.set(dev, now);
   if (S.mode === "demo") S.demoRun.forEach((go) => go());
   else S.swarms.forEach((sw) => sendCmd(sw, "all"));
@@ -1233,7 +1344,7 @@ function runAll() {
 }
 
 /* ------------------------------------------------------------------ MQTT */
-async function connectBroker() {
+async function connectBroker(swarm) {
   const q = new URLSearchParams(location.search);
   let viewer;
   try {
@@ -1246,22 +1357,30 @@ async function connectBroker() {
     return;
   }
   const url = q.get("broker") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${viewer.path || "/mqtt"}`;
-  const c = mqtt.connect(url, {
+  // The will needs the swarm's cmd topic: unknown on the very first connect, so the page reconnects once
+  // with it as soon as the responder's retained message names the swarm.
+  S.lockSwarm = swarm || null;
+  const opts = {
     username: viewer.username,
     password: viewer.password,
     clientId: `lake-view-${Math.random().toString(16).slice(2, 10)}`,
     reconnectPeriod: APP.broker.reconnectMs,
     connectTimeout: 8000,
+    keepalive: APP.broker.keepaliveS,
     clean: true,
-  });
+  };
+  if (swarm) opts.will = { topic: `dotbot-lake/${swarm}/cmd`, payload: JSON.stringify({ cmd: "bye", cid: S.cid }), qos: 0, retain: false };
+  const c = mqtt.connect(url, opts);
   S.client = c;
   c.on("connect", () => {
+    if (S.client !== c) return;
     S.broker = "on";
+    if (S.mode === "live") sendLock("hello");
     if (S.mode === "live") c.subscribe(APP.broker.topics);
     else c.subscribe("dotbot-lake/+/responder");
     render();
   });
-  c.on("close", () => { S.broker = "off"; render(); });
+  c.on("close", () => { if (S.client !== c) return; S.broker = "off"; render(); });
   c.on("error", (err) => {
     // the server may have rotated the web login: fetch viewer.json again
     if (err && (err.code === 4 || err.code === 5 || err.code === 134 || err.code === 135)) {
@@ -1272,13 +1391,21 @@ async function connectBroker() {
       setTimeout(connectBroker, 5000);
     }
   });
-  c.on("offline", () => { S.broker = "off"; render(); });
+  c.on("offline", () => { if (S.client !== c) return; S.broker = "off"; render(); });
   c.on("message", (topic, payload) => {
+    if (S.client !== c) return;
     let msg;
     try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
     const [, swarm, kind] = topic.split("/");
-    if (kind === "responder") { S.responder[swarm] = !!msg.online; if (msg.online) S.swarms.add(swarm); render(); return; }
+    if (kind === "responder") {
+      S.responder[swarm] = !!msg.online;
+      if (msg.online) S.swarms.add(swarm);
+      if (msg.online && !S.lockSwarm) { S.client = null; c.end(true); connectBroker(swarm); return; } // now with the will
+      render();
+      return;
+    }
     if (S.mode !== "live") return;
+    if (kind === "lock" || kind === "lockev") return handleLock(swarm, kind, msg);
     S.swarms.add(swarm);
     if (kind === "robots") return handleRobots(swarm, msg);
     if (kind === "seq") return handleSeq(swarm, msg);
@@ -1465,7 +1592,9 @@ function setMode(mode) {
   S.seqDev = null; // other robots: the Sequence view picks its default again
   resetSwarm();
   const c = S.client;
+  sendLock(mode === "demo" ? "bye" : "hello");
   if (mode === "demo") {
+    S.lock = null;
     if (c && c.connected) c.unsubscribe(APP.broker.topics.filter((t) => !t.endsWith("/responder")));
     startDemo();
   } else if (c && c.connected) {
@@ -1517,6 +1646,9 @@ function boot() {
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(layout, 80); });
   layout();
   setInterval(render, 1000);
+  setInterval(() => { if (S.mode === "live") sendLock("hello"); }, APP.broker.helloMs);
+  $("lock-grab").onclick = () => sendLock("grab");
+  window.addEventListener("pagehide", () => sendLock("bye"));
   if (typeof mqtt !== "undefined") connectBroker(); else { S.broker = "off"; render(); }
   if (new URLSearchParams(location.search).has("demo")) setMode("demo");
   readHash();

@@ -300,6 +300,15 @@ def main():
     known: dict[int, float] = {}  # robot address -> time.monotonic() last heard or listed
     idents: dict[int, dict] = {}  # robot address -> {kid, pk, derive_ms} from its boot line
     triggers = Triggers()
+    from turnlock import TurnLock
+
+    turns = TurnLock()
+
+    def publish_lock():
+        if publisher is not None:
+            with lock:
+                state = turns.state()
+            publisher.publish_lock(state)
 
     def on_seen(src: int):
         if device is None or src == device:
@@ -309,7 +318,22 @@ def main():
         now = time.monotonic()
         return [a for a, t in list(known.items()) if now - t < KNOWN_FOR_S]
 
-    def on_command(cmd: dict):
+    def on_command(cmd: dict, internal: bool = False):
+        with lock:
+            handled, line = turns.command(cmd)
+        if handled:
+            print(line, flush=True)
+            publish_lock()
+            return
+        if not internal and isinstance(cmd, dict) and cmd.get("cmd") in ("handshake", "setpos"):
+            with lock:
+                ok = turns.allow(cmd)
+            if not ok:
+                print(f"cmd: {cmd.get('cmd')} from {str(cmd.get('cid'))[:40]} rejected: not your turn", flush=True)
+                if publisher is not None:
+                    publisher.publish_lock_event({"ev": "rejected", "cid": str(cmd.get("cid", ""))[:40], "why": "not your turn"})
+                return
+            publish_lock()
         with lock:
             if isinstance(cmd, dict) and cmd.get("cmd") == "setpos":
                 frames, events, line = simpos.command(cmd, known_now(), busy)
@@ -393,6 +417,9 @@ def main():
             if time.monotonic() < next_second:
                 continue
             next_second = time.monotonic() + 1
+            with lock:
+                turns.tick()
+            publish_lock()
             mari.update()
             if charger is not None:
                 with lock:
@@ -406,7 +433,7 @@ def main():
                 for node in getattr(mari, "nodes", []):
                     on_seen(node.address)
                 target = f"{device:016X}" if device is not None else "all"
-                on_command({"cmd": "handshake", "target": target})
+                on_command({"cmd": "handshake", "target": target}, internal=True)
             if publisher is not None:
                 for node in getattr(mari, "nodes", []):
                     on_seen(node.address)
