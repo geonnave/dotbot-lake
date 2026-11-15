@@ -27,7 +27,9 @@ swarmit 0.12.0.
 | `lakers-selftest/` | The sandbox app: initiator + responder loopback. |
 | `lakers-initiator/` | The sandbox app: EDHOC initiator, talking to a host responder over mari. |
 | `device-identity/` | Per-device EDHOC identity (P-256 key + CCS credential) derived from the robot's device id. Demo grade. |
-| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `identity.py` (the host side of the per-device identity), `events.py` (live events for the web page), `test_offline.py`. |
+| `lake-zone/` | The robot's charging-zone state machine, with the zone baked in from `zones.toml`. |
+| `zones.toml` | The charging zone (mm, site frame) and the charger's allow list. |
+| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `identity.py` (the host side of the per-device identity), `events.py` (live events for the web page), `zones.py` (the charger), `zone_sim.py` (offline zone run), `test_offline.py`, `test_zones.py`. |
 | `server/` | The responder as a backend on the deploy server: `start`, `requirements.txt`, and links to the `host/` files. |
 | `web/` | The live page, https://dotbot-lake.fedrecheski.com: `site/` (plain HTML, CSS, JS) and `build.py`. |
 | `swarmit-nsc/` | Rust bindings to the swarmit non-secure-callable (NSC) veneers, plus the vendored import library `cmse_veneers.o` (swarmit 0.12.0). |
@@ -167,9 +169,41 @@ ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterward
 `--publish` sends only the robot address, session, message sizes, timings and the 4-byte key fingerprint
 (`host/events.py`), never the derived secrets; `-v` prints those locally.
 
+## Charging zone (milestone 1, robots carried by hand)
+
+The next demo (`plan-zones.html`): a robot may charge only inside the charging zone.
+Carried to the zone's line, it authenticates to the charger with LAKE (EDHOC, RFC
+9528); the charger checks its device id against the allow list in `zones.toml` and,
+if it is on it, opens a charging session billed to that robot.
+
+- LED: blue outside, yellow while asking, green with a session open, red when
+  refused. Carried back out, the robot closes the session and turns blue.
+- The robot uses its own Lighthouse (LH2) position, in mm in the site frame. It
+  needs a calibration; without one the zone logic stays off and the robot only runs
+  a handshake on a Run trigger, as before.
+- The charger also watches the position every robot's secure firmware reports once a
+  second, and flags any robot inside the zone without a session as an intrusion.
+- The zone rectangle is built into the firmware from `zones.toml`; the allow list is
+  read by the charger when it starts.
+
+Built and tested offline, not yet on hardware:
+
+```sh
+cargo test -p lake-zone --target x86_64-unknown-linux-gnu   # or your host triple
+python host/test_zones.py                                   # charger: sessions, billing, intrusions
+python host/zone_sim.py                                     # the whole story, simulated positions
+./scripts/build.sh lakers-initiator                         # the robot image, zones included
+```
+
+On hardware, once the robots hold an LH2 calibration in the c405-arena frame: flash
+`lakers-initiator.bin`, run `host/responder.py --publish` (it loads `zones.toml`;
+stop the server backend first), and carry a robot into the zone. Details and the
+exact commands are in `AGENTS.md`.
+
 ## Next steps
 
-1. Robot positions (LH2) on the page's map layout.
+1. Charging zone on hardware: calibrate, carry robots in and out.
+2. Robot positions (LH2) and the charging zone on the page's map layout.
 
 ## Credits
 

@@ -351,7 +351,16 @@ const DATA = {
     title: "Charging zone",
     eyebrow: "dotbot-lake · next demo · plan revised 15 Nov 2026",
     goal: "Robots roam the arena freely, but they may charge only inside the <b>charging zone</b>. A robot that wants to charge stops at the line, authenticates to the charger with <b>LAKE</b> (EDHOC, RFC 9528), and drives in only when the charger says yes. The point: the station knows <b>which robot</b> is charging, so it can bill each session to that robot. Later, with <b>ELA</b> (draft-ietf-lake-authz), the charging operator decides which robots hold a charging contract.",
-    note: "Planning and feasibility only. Nothing here is built yet. Builds on lakers-initiator (robot as LAKE Initiator over mari) and the per-robot identity branch.",
+    note: "Builds on lakers-initiator (robot as LAKE Initiator over mari) and the per-robot identity on master.",
+    live: {
+      title: "Live status, 15 Nov 2026",
+      text: "Milestone 1 (hand-carried checkpoint, plain LAKE) is built and tested offline, not yet on hardware. The robots are not calibrated yet; without a fix the new image behaves like the Run image.",
+      items: [
+        "Built: steps 1 and 2 (SPIM4 forwarded, position bound, zone state machine in the robot image), step 3 (the charger in the responder), and the intrusion monitor of step 4. Not built: the map mode of step 4, which waits for the merge with master's sequence-diagram page.",
+        "Tests: 9 Rust unit tests for the state machine (host target), 16 Python tests for the charger, an offline run with simulated positions (host/zone_sim.py). The image builds at 50 652 B; the vector table holds SPIM4 at IRQ 10 and IPC at IRQ 42; the 16 veneers match the swarmit 0.12.0 release map.",
+        "Next, on hardware with Geo: calibrate in the c405-arena frame, flash, carry one allowed and one refused robot in and out."
+      ]
+    },
     tags: [["protocol", "<b>LAKE</b> <small>EDHOC</small>"], ["swarmit", "0.12.0"], ["pydotbot", "0.34.0"], ["lakers", "cac9ef7"], ["robots", "5 × DotBot v3"], ["arena", "2 × 2 m field"]]
   },
 
@@ -550,7 +559,7 @@ const DATA = {
     {
       q: "Where does the charging zone live?", verdict: "dotbot-lake", vc: "var(--s-Running)",
       a: "<b>In one <code>zones.toml</code> inside dotbot-lake.</b> A site pack area could hold the rectangle (<code>[areas.&lt;name&gt;]</code>, x, y, w, h in mm, role limited to field, staging or corner), but the schema is strict, so the policy could not sit next to it. Decided: the charging zone rectangle and its policy go in dotbot-lake, in the same mm site frame as the c405-arena pack. The pydotbot console will not draw it, since it only draws site pack areas; the dotbot-lake map mode draws it instead (Figure 6).",
-      pre: "# zones.toml: mm, c405-arena site frame (zero at the anchor, x right, y down)\nfield = { x = 0, y = 0, w = 2000, h = 2000 }\n\n[zones.charger]\nrect = { x = 1100, y = 900, w = 800, h = 1000 }\nmargin_mm = 100\nsession_s = 30\n# stage 1, plain LAKE: the charger's own allow list (8-byte device ids, hex)\nallow = []\n# stage 2, ELA: the operator's enrollment server decides\noperator_w = \"http://127.0.0.1:8090\"",
+      pre: "# zones.toml: mm, c405-arena site frame (zero at the anchor, x right, y down)\nfield = { x = 0, y = 0, w = 2000, h = 2000 }\n\n[zones.charger]\nid = 1                # one byte, in the zone request frame\nrect = { x = 1100, y = 900, w = 800, h = 1000 }\nmargin_mm = 100       # ask once inside rect + margin\nhysteresis_mm = 50    # gone once outside rect + margin + hysteresis\nsession_s = 30\n# stage 1, plain LAKE: the charger's own allow list (device ids, hex)\nallow = [\"35DDE85B43ECA461\"]\n# stage 2, ELA: the operator's enrollment server decides\n# operator_w = \"http://127.0.0.1:8090\"",
       bullets: [
         "One source: the charger (V) reads zones.toml at start and publishes the zone on a retained <code>zones</code> topic; the robot's constants are generated from the same file.",
         "A rectangle is enough for the demo; the frame must stay the c405-arena one (zero at the anchor, x right, y down).",
@@ -586,8 +595,8 @@ const DATA = {
       ]
     },
     {
-      q: "Anything that breaks once robots are calibrated?", verdict: "Watch", vc: "var(--accent)",
-      a: "<b>Likely, in today's lakers-initiator.</b> Its vector table sends every IRQ except IPC to DefaultHandler. With a calibration present, the bootloader starts LH2 at app start and retargets SPIM4 (IRQ 10) to the app; the first sweep would land in DefaultHandler, which loops until WDT0 resets the robot. Today's robots probably carry no calibration. Unverified on hardware. <b>Step 1 fixes it first:</b> SPIM4 (IRQ 10) is forwarded to <code>swarmit_localization_handle_isr</code> before any robot is calibrated.",
+      q: "Anything that breaks once robots are calibrated?", verdict: "Fixed", vc: "var(--s-Running)",
+      a: "<b>Likely, in today's lakers-initiator.</b> Its vector table sends every IRQ except IPC to DefaultHandler. With a calibration present, the bootloader starts LH2 at app start and retargets SPIM4 (IRQ 10) to the app; the first sweep would land in DefaultHandler, which loops until WDT0 resets the robot. Today's robots probably carry no calibration. Unverified on hardware. <b>Fixed in step 1:</b> SPIM4 (IRQ 10) is forwarded to <code>swarmit_localization_handle_isr</code>, and an audit of the bootloader's start path shows IPC and SPIM4 are the only non-secure IRQs it enables; every other entry now disables its IRQ and returns.",
       bullets: ["Same rule once the logic moves into the C <code>dotbot</code> app: check that its vector table forwards SPIM4 before pushing a calibration."],
       refs: [
         "dotbot-lake lakers-initiator/src/rx.rs:28-44",
@@ -601,6 +610,10 @@ const DATA = {
     caption: "<b>Figure 5. Build plan, two lanes.</b> Rough effort in focused hours, laid out for two people (robot firmware; server and web). Milestones are demos on their own: if motion slips, the hand-carried checkpoint demo still runs, plain LAKE first, then ELA.",
     hours: 20, day: 8,
     lanes: { robot: { label: "robot", color: "var(--area-0)" }, server: { label: "server", color: "var(--area-1)" }, web: { label: "web", color: "var(--area-2)" }, all: { label: "both", color: "var(--bar-soft)" } },
+    stepStatus: {
+      built: { label: "built, offline-tested", color: "var(--s-Running)" },
+      partial: { label: "partly built", color: "var(--s-Programming)" }
+    },
     milestones: [
       { at: 5, t: "M1 plain LAKE checkpoint" },
       { at: 13, t: "M2 moving robots" },
@@ -609,16 +622,20 @@ const DATA = {
     steps: [
       { n: 1, lane: "robot", start: 0, h: 2, title: "Fix SPIM4 IRQ, then position",
         p: "First the latent bug: forward SPIM4 (IRQ 10) to <code>swarmit_localization_handle_isr</code> before any robot is calibrated, or the first LH2 sweep lands in DefaultHandler and WDT0 resets the robot. Then bind <code>get_fix</code> and <code>handle_isr</code> in swarmit-nsc and log <code>pos x y seq</code> once a second.",
-        done: "a calibrated robot keeps running, and pushed by hand logs positions that match the console map." },
+        done: "a calibrated robot keeps running, and pushed by hand logs positions that match the console map.",
+        status: "built", now: "SPIM4 (IRQ 10) forwards to swarmit_localization_handle_isr; every other unrouted IRQ is disabled and logged instead of hanging. get_fix / get_position bound; the robot logs pos x y seq once a second for a new fix." },
       { n: 2, lane: "robot", start: 2, h: 3, title: "Checkpoint firmware, plain LAKE",
         p: "Zone rectangle + margin as constants generated from dotbot-lake's zones.toml; the zone state machine (Figure 2) driven by position alone; plain LAKE handshake on entering the margin; LED states; <code>zone ...</code> log lines.",
-        done: "carrying a robot in turns it yellow then green; a robot off the allow list turns red." },
+        done: "carrying a robot in turns it yellow then green; a robot off the allow list turns red.",
+        status: "built", now: "lake-zone crate: zone baked from zones.toml at build time; 3 fresh fixes to enter at rect + 100 mm, 3 to leave at rect + 150 mm. Zone id in the frame ([0xED, 0x11, s, zone, message_1]); exit frame 0x12. No fix: zone logic off." },
       { n: 3, lane: "server", start: 0, h: 3, title: "Charger V on the server",
         p: "The responder becomes the charger: reads zones.toml (rectangle, allow list, session seconds); session length in EAD_4; one session record per robot (device id, start, end) as the billing log; zone events; retained <code>zones</code> topic. Extend test_offline.",
-        done: "offline tests cover grant, refusal, session contents and the billing record." },
+        done: "offline tests cover grant, refusal, session contents and the billing record.",
+        status: "built", now: "host/zones.py wraps the responder without editing it: allow list by kid, refusal = message_3 error instead of message_4, session open / close billed to the kid, JSON-lines billing log. Session length in EAD_4 and the retained zones topic are left for later stages." },
       { n: 4, lane: "web", start: 3, h: 4, title: "Intrusion monitor + map mode",
         p: "Parse swarmit STATUS frames (1 Hz, secure-side position); raise <code>zone_intrusion</code>; map mode draws the field and the charging zone from the <code>zones</code> topic, robot states and sessions (Figure 6). Coordinate with the frontend work in main.",
-        done: "a robot carried in by hand with the app stopped shows as an unbilled intruder." },
+        done: "a robot carried in by hand with the app stopped shows as an unbilled intruder.",
+        status: "partial", now: "Intrusion monitor built (STATUS position, once per entry, (0, 0) ignored), plus a STATUS-based close when the exit frame is lost. Map mode not built: web/ is being changed on master." },
       { n: 5, lane: "robot", start: 5, h: 8, title: "Motion: Rust library in the C app",
         p: "Build the zone + LAKE logic as a Rust <code>staticlib</code> and link it into the C sandbox <code>dotbot</code> app with the SES/Docker build; check each waypoint segment against zone + margin; brake before message_1. Time-boxed to one day. Fallback only: a small pure-Rust go-to-point controller.",
         done: "a robot sent to the charger stops at the margin, waits, enters on green." },
@@ -663,15 +680,15 @@ const DATA = {
       ["12:04:12", "7C3E..90", "zone_intrusion", "inside, no session: unbilled"]
     ],
     schema: [
-      ["zone_wait", "dev, zone, x, y", "robot stopped at the margin, handshake starting"],
-      ["zone_ok", "dev, zone, session_s, key", "session granted and opened; dev is the billing identity"],
-      ["zone_fail", "dev, zone, reason", "not_allowed, no_contract, timeout"],
-      ["zone_exit", "dev, zone, why", "session_end, revoked, done; closes the billing record"],
-      ["zone_intrusion", "dev, zone, x, y", "secure-side position inside, no session"],
-      ["pos", "dev, x, y", "every swarmit STATUS (1 Hz), mm in the site frame"],
-      ["zones (retained topic)", "name, x, y, w, h, session_s", "published by the charger from zones.toml at start, so the page needs no config"]
+      ["zone_request", "dev, s, zone", "a zone message_1 reached the charger: the robot is at the line"],
+      ["session_open", "dev, s, zone, kid", "allowed: charging session open, billed to kid (the authenticated device id)"],
+      ["refused", "dev, s, zone, reason", "not on the allow list, unknown zone, or authentication failed"],
+      ["session_close", "dev, s, zone, kid, why, dur_s", "why = left (robot frame), status (seen outside), superseded; closes the billing record"],
+      ["intrusion", "dev, zone, x, y", "secure-side STATUS position inside the rectangle, no session"],
+      ["pos", "dev, x, y", "planned: every swarmit STATUS (1 Hz), mm in the site frame"],
+      ["zones (retained topic)", "name, x, y, w, h, session_s", "planned: published by the charger from zones.toml at start, so the page needs no config"]
     ],
-    schemaNote: "New ev values and keys for host/events.py (its ALLOWED set has to grow: zone, session_s, why). Positions in integer mm, matching the site frame."
+    schemaNote: "The first five are built (host/zones.py); their new keys zone, why and dur_s are added to events.ALLOWED at start by zones.register_event_keys(), so events.py is unchanged. Positions in integer mm, matching the site frame."
   },
 
   questions: [
@@ -720,6 +737,7 @@ function renderHeader() {
     </div>
     <p class="goal">${m.goal}</p>
     <p style="color:var(--muted);font-size:14px">${esc(m.note)}</p>
+    ${m.live ? `<div class="callout ok"><b>${esc(m.live.title)}.</b> ${esc(m.live.text)}<ul>${m.live.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul></div>` : ""}
     <div class="tags">${m.tags.map(([k, v]) => `<span class="tag">${esc(k)} <b>${v}</b></span>`).join("")}</div>
     <div class="legend">${st}</div>`;
 }
@@ -950,6 +968,7 @@ function renderBuild() {
   B.steps.forEach((st, i) => {
     const y = top + i * RH, lane = B.lanes[st.lane];
     s += T(0, y + 19, `${st.n}. ${st.title}`, "t-strong");
+    if (st.status) s += `<circle cx="290" cy="${y + 15}" r="5" style="fill:${B.stepStatus[st.status].color}"/>`;
     s += `<rect x="${x(st.start)}" y="${y + 4}" width="${st.h * k - 2}" height="${RH - 8}" rx="3" style="fill:${lane.color}"/>`;
     s += T(x(st.start) + 6, y + 19.5, `~${st.h} h`, "t-onbar");
   });
@@ -957,9 +976,11 @@ function renderBuild() {
   fig("fig5", 5, "Build steps", s, B.caption);
   const cards = B.steps.map(st => {
     const lane = B.lanes[st.lane];
+    const ss = st.status ? B.stepStatus[st.status] : null;
     return `<article class="step" style="--st:${lane.color}">
       <div class="top"><span class="n">Step ${st.n} · ${esc(lane.label)}</span><span class="eff">~${st.h} h</span></div>
-      <h3>${esc(st.title)}</h3><p>${st.p}</p>
+      <h3>${esc(st.title)}</h3>${ss ? `<div>${chip(ss.label, ss.color)}</div>` : ""}<p>${st.p}</p>
+      ${st.now ? `<div class="done-when"><b>Now</b> ${esc(st.now)}</div>` : ""}
       <div class="done-when"><b>Done when</b> ${esc(st.done)}</div></article>`;
   }).join("");
   const total = B.steps.reduce((a, st) => a + st.h, 0);

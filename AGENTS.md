@@ -12,7 +12,10 @@ dotbot-lake/
 ├── lakers-selftest/     sandbox app: EDHOC initiator + responder loopback in one image
 ├── lakers-initiator/    sandbox app: EDHOC initiator, host responder over mari (phase 2)
 ├── device-identity/     no_std: per-device P-256 key + CCS from the device id (demo grade)
-├── host/                responder.py (lakers-python responder), edhoc_frame.py, identity.py, events.py, test_offline.py
+├── lake-zone/           no_std: charging-zone state machine; build.rs bakes [zones.charger] from zones.toml
+├── zones.toml           charging zones (mm, site frame) and the charger's allow list
+├── host/                responder.py (lakers-python responder), edhoc_frame.py, identity.py, events.py,
+│                        zones.py (the charger), zone_sim.py, test_offline.py, test_zones.py
 ├── server/              the responder as a deploy-server backend: start, requirements.txt, links to host/
 ├── web/                 live page (site/: index.html, app.js, style.css; build.py)
 ├── swarmit-nsc/         extern "C" bindings + vendored NSC import library (cmse_veneers.o)
@@ -41,7 +44,7 @@ dotbot-lake/
 
 ```sh
 ./scripts/build.sh                      # -> lakers-selftest.bin (about 48 KB)
-./scripts/build.sh lakers-initiator     # -> lakers-initiator.bin (about 46 KB)
+./scripts/build.sh lakers-initiator     # -> lakers-initiator.bin (about 50 KB)
 ```
 
 - Always build with **`-p <crate>`** (the script does). A workspace-wide build can
@@ -51,10 +54,14 @@ dotbot-lake/
   cortex-m-rt's `INCLUDE device.x` resolves) and passes `-Tlink.x`. Linker args live
   per crate, not in `.cargo/config.toml`.
 - `lakers-selftest` uses no device interrupt (cortex-m-rt without `device`: all IRQs
-  go to DefaultHandler). `lakers-initiator` needs IPC_IRQn (42) for the downlink, so
-  it enables cortex-m-rt's `device` feature and defines `__INTERRUPTS` itself
-  (`src/rx.rs`, 69 entries, IPC at index 42). This is why a workspace-wide build
-  breaks `lakers-selftest`.
+  go to DefaultHandler). `lakers-initiator` needs IPC_IRQn (42) for the downlink and
+  SPIM4 (10) for LH2, so it enables cortex-m-rt's `device` feature and defines
+  `__INTERRUPTS` itself (`src/rx.rs`, 69 entries: SPIM4 at 10, IPC at 42, every other
+  one `UnhandledIrq`, which disables that IRQ and returns). This is why a
+  workspace-wide build breaks `lakers-selftest`.
+- `lake-zone/build.rs` reads `zones.toml` (the `toml` crate, build dependency only):
+  editing the zone rectangle or margins rebuilds the firmware; the allow list is
+  host-only.
 
 ## Sandbox memory map and ABI (swarmit 0.12.0)
 
@@ -66,8 +73,11 @@ dotbot-lake/
   first 32 KiB.
 - **NSC veneers**: 16 entry points at `0xFF00-0xFF78` (8 bytes apart, `SG` + branch).
   They are declared in swarmit `device/bootloader/Source/cmse_implib.h`.
-  `swarmit-nsc` binds the 11 with scalar or byte-buffer arguments; the 5 LH2
-  localization veneers take C structs and are not bound yet.
+  `swarmit-nsc` binds 14: the 11 with scalar or byte-buffer arguments, plus
+  `localization_get_position`, `localization_get_fix` and `localization_handle_isr`
+  (`Position2d` = `position_2d_t`, two `u32` mm, 4-byte aligned). `get_raw_counts`
+  and `get_lines` are not bound: raw counts start LH2 even without a calibration and
+  consume the sweeps the solver needs.
 - **The veneer addresses depend on the bootloader build.** Between the July 2026
   bootloader and 0.12.0 they shifted (new veneers were inserted in the middle):
   `log_data` moved from `0xFF28` to `0xFF30` and `init_rng` from `0xFF48` to
@@ -170,7 +180,8 @@ Checks after a build:
 ```sh
 xxd -l 8 lakers-initiator.bin            # MSP 0x20040000, reset 0x1xxxx odd
 xxd -s 0xE8 -l 4 lakers-initiator.bin    # IRQ 42 (IPC) = address of IPC, odd
-rust-nm target/thumbv8m.main-none-eabihf/release/lakers-initiator | grep -E ' (IPC|swarmit_\w+)$'
+xxd -s 0x68 -l 4 lakers-initiator.bin    # IRQ 10 (SPIM4) = address of SPIM4, odd
+rust-nm target/thumbv8m.main-none-eabihf/release/lakers-initiator | grep -E ' (IPC|SPIM4|UnhandledIrq|swarmit_\w+)$'
 rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lakers-initiator \
   | grep -oE '\sb[a-z.]*\s+0xff[0-9a-f]{2}' | sort | uniq -c   # veneer call sites
 ./scripts/verify-veneers.sh              # import library == release map
@@ -257,6 +268,72 @@ address it comes from.
   from `host/identity.py`. Run the Rust side on the host:
   `cargo test -p device-identity --target <host triple>`.
 
+## Charging zone, milestone 1 (robots carried by hand)
+
+Plan: `plan-zones.html`. Built and tested offline; not yet run on hardware.
+
+- **IRQ audit (swarmit 0.12.0 `device/bootloader/Source/main.c`).** Before jumping to
+  the app the bootloader retargets to the non-secure world the 27 IRQs of
+  `setup_ns_user` (`:208-234`: I2S0, PDM0, EGU0-5, PWM0-3, QDEC0-1, QSPI, RTC0-1,
+  SERIAL0-3, TIMER0-1, USBD, USBREGULATOR, GPIOTE0-1) and then IPC and SPIM4
+  (`:417-418`). The app starts after a soft reset, so the NVIC and the peripherals'
+  INTEN are clear; in that path the bootloader enables only IPC (`:321`) and, when a
+  calibration is loaded (`_load_calibration`, `:412`), SPIM4 through the LH2 driver
+  (DotBot-libs `228ce9a`, the swarmit pin, `bsp/nrf/lh2_default.c:680`). The LH2
+  driver's other interrupt, TIMER2, stays secure (`lh2_default.c` `LH2_TIMER_DEV 2`,
+  not retargeted); its GPIOTE0 use has no INTEN (PPI only). So only IPC (42) and
+  SPIM4 (10) can reach the app unasked; both are handled, and every other entry
+  goes to `UnhandledIrq` (disable and return, logged as `irq: unexpected IRQ n
+  disabled`) instead of cortex-m-rt's looping DefaultHandler.
+- **Position.** `swarmit_nsc::get_fix()` returns `(sequence, Position2d)`: mm in the
+  calibration's site frame. The solve runs inside `swarmit_keep_alive`
+  (`cmse_implib.c:41-57`) on sweeps the SPIM4 handler queued (`:155-161`): no keep_alive,
+  no new fix. The sequence is 0 until the first solve and advances by one per solve;
+  the shared position reads (0, 0) before any fix (swarmit's controller treats (0, 0)
+  as no fix too). lakers-initiator calls keep_alive every 100 ms and reads the fix
+  every 100 ms in its idle loop; it logs `pos x=.. y=.. seq=..` at most once a second,
+  only for a new fix. During a handshake the fix is not read (the robot is stopped).
+- **Robot state machine** (`lake-zone`, unit-tested on the host): NO_FIX (zone logic
+  off, Run triggers only) -> FREE (blue) -> 3 fresh fixes inside rect + margin ->
+  REQUESTING (yellow, LAKE handshake) -> AUTHORIZED (green, session open) or REFUSED
+  (red; also when the charger does not answer) -> 3 fresh fixes outside rect + margin
+  + hysteresis -> FREE. Only fresh fixes count (new sequence). Losing the fix keeps
+  the state. Run triggers are ignored while AUTHORIZED or REFUSED.
+- **Zone shipping: at build time.** `lake-zone/build.rs` bakes `[zones.charger]` (id,
+  rect, margin_mm, hysteresis_mm) into `CHARGER`. One zone in the firmware. A downlink
+  zone frame is not needed while the zone is fixed for a demo.
+- **Zone id: in the framing, not in EAD.** `[0xED, 0x11, session, zone id, message_1]`
+  replaces the message_1 frame of a zone request; message_2 to message_4 are as
+  usual. `[0xED, 0x12, session, zone id]` is the robot's "left the zone". Plain LAKE
+  stage 1 needs no EAD, RFC 9528 has no private-use EAD label range, and the
+  decision rests on the authenticated kid, not on the zone byte. With ELA the
+  request goes into EAD_1.
+- **Charger (`host/zones.py`).** `Charger` wraps `ResponderSessions` without editing
+  it: it rewrites a zone message_1 to a plain one, and at message_3 its hook on
+  `sessions.credentials` refuses a kid not on the zone's allow list (the robot gets
+  the usual message_3 error frame, no message_4). On message_4 it opens a session
+  billed to the kid; `0x12` or the STATUS position (outside rect + margin +
+  hysteresis for 5 s) closes it; `--billing-log` appends one JSON line per closed
+  session. STATUS frames (`0x80`, x and y u32 LE at bytes 5 and 9, 1 Hz, written by
+  secure code) drive the intrusion flag: inside the rectangle, no session, not
+  mid-handshake, not within 5 s of a close. Events: `zone_request`, `session_open`,
+  `session_close` (why = left, status, superseded), `refused` (reason), `intrusion`;
+  new keys `zone`, `why`, `dur_s` are added to `events.ALLOWED` by
+  `zones.register_event_keys()`, so `events.py` is untouched.
+- **Hooks in shared files** (kept small for the merge with master's live-sequence
+  work): `responder.py` adds `--zones`, `--no-zones`, `--billing-log`, routes frames
+  through the charger and STATUS payloads to it (`open_mari(on_status=...)`).
+  `edhoc_frame.py` and `events.py` are not changed. `server/zones.py` links to
+  `host/zones.py`; the server backend needs `zones.toml` shipped and
+  `--zones <path>` in `RESPONDER_ARGS`, or it runs without a charger and zone
+  requests time out on the robot (red, fail closed).
+- **Tests.** `cargo test -p lake-zone --target <host triple>` (state machine and the
+  baked zone); `python host/test_zones.py` (allow list, sessions, billing, refusal
+  retransmission, intrusion, STATUS close, event keys, and the full hand-carried
+  story); `python host/zone_sim.py` prints that story (simulated positions, real
+  LAKE through the real charger). `host/zone_sim.py`'s `ZoneFsm` mirrors `lake-zone`;
+  keep them in sync.
+
 ## Flash and monitor
 
 Run from this directory so `dotbot.toml` is found (`dotbot config show` prints what
@@ -278,6 +355,23 @@ python host/responder.py -d <robot address>   # or no -d: any robot
 dotbot swarm monitor                          # the robot's "hs N ... OK ... key=" lines
 ```
 
+Charging zone (milestone 1). The robots need an LH2 calibration in the c405-arena
+frame and two base stations in view; without one, the image behaves like the Run
+image (the zone logic stays off). Only one responder per swarm: stop the backend,
+which does not run the charger yet.
+
+```sh
+dotbot swarm stop                             # robots back to the bootloader
+dotbot swarm calibrate-lh2 collect --site c405-arena --tag zones   # or reuse a saved one
+dotbot swarm stop                             # push refuses robots running an app
+dotbot swarm calibrate-lh2 push zones --site c405-arena
+dotbot swarm status                           # robots READY, LH2 calibration listed
+dotbot swarm flash lakers-zones.bin -y -s     # or lakers-initiator.bin after a build
+ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'
+python host/responder.py --publish --billing-log billing.jsonl   # charger from zones.toml
+dotbot swarm monitor                          # pos, zone ..., hs ... lines
+```
+
 One-time provisioning, cabled, when a board is not on swarmit 0.12.0:
 
 ```sh
@@ -293,6 +387,10 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
   35DDE85B43ECA461 and 58C2998D93247C0C). The backend still runs with `--legacy-cred` for robots on
   an older image; drop it from `RESPONDER_ARGS` once none is left.
 - Robot positions on the live page.
+- Charging zone milestone 1 (plan-zones steps 1 to 4 without the map mode) is built
+  and tested offline, not yet on hardware. Next: Geo calibrates, carries robots in
+  and out; then the map mode in `web/` and the backend with `--zones`, after the
+  merge with master's sequence-diagram work.
 
 ## Rules
 
