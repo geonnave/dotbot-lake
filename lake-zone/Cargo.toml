@@ -1,0 +1,9 @@
+[package]
+name = "lake-zone"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Charging-zone state machine for lakers-initiator, with the zone baked in from zones.toml"
+
+[build-dependencies]
+toml = { version = "0.8", default-features = false, features = ["parse"] }
