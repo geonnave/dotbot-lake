@@ -1,0 +1,23 @@
+# Charging zones for the dotbot-lake demo. One file, two readers:
+#
+# - lake-zone/build.rs bakes [zones.charger] (id, rect, margins) into the robot
+#   firmware at build time: changing the rectangle or the margins means a
+#   rebuild and a reflash;
+# - host/zones.py (the charger V, inside host/responder.py) reads every zone and
+#   its allow list when the responder starts: changing the allow list means a
+#   responder restart, no reflash.
+#
+# Units: mm, c405-arena site frame (zero at the anchor, x right, y down), the
+# frame the LH2 calibration returns positions in.
+
+field = { x = 0, y = 0, w = 2000, h = 2000 }
+
+[zones.charger]
+id = 1                                           # one byte, sent in the zone request frame
+rect = { x = 1100, y = 900, w = 800, h = 1000 }
+margin_mm = 100       # the robot asks for access once inside rect + margin
+hysteresis_mm = 50    # and counts as gone once outside rect + margin + hysteresis
+session_s = 30        # session length for the session-end stage; not enforced yet
+# Stage 1, plain LAKE: the charger's own allow list, by device id (= kid, 16 hex
+# digits). Any other robot authenticates but is refused.
+allow = ["35DDE85B43ECA461"]

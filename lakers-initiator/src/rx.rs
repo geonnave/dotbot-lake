@@ -16,7 +16,9 @@ use swarmit_nsc as sw;
 
 use crate::frame;
 
-/// nRF5340 application core: IPC is IRQ 42, the highest is CRYPTOCELL (68).
+/// nRF5340 application core IRQ numbers (`nrf5340_application.h`): SPIM4 is
+/// 10, IPC is 42, the highest is CRYPTOCELL (68).
+const SPIM4_IRQN: usize = 10;
 const IPC_IRQN: usize = 42;
 const N_IRQ: usize = 69;
 
@@ -25,20 +27,34 @@ pub union Vector {
     _reserved: usize,
 }
 
-extern "C" {
-    fn DefaultHandler();
-}
-
-/// The device part of the vector table (cortex-m-rt `device` feature): every
-/// IRQ goes to cortex-m-rt's DefaultHandler except IPC.
+/// The device part of the vector table (cortex-m-rt `device` feature).
+///
+/// The bootloader (swarmit 0.12.0 `device/bootloader/Source/main.c`) hands
+/// these IRQs to the non-secure world: the 27 of `setup_ns_user` (`:208-234`,
+/// peripherals the app may drive itself, none enabled by the bootloader), plus
+/// IPC and SPIM4 just before the jump (`:417-418`). Only two of them can fire
+/// without the app enabling something first:
+///
+/// - IPC (42): enabled by the bootloader (`:321`), raised by the network core
+///   for each downlink frame; handled by [`IPC`].
+/// - SPIM4 (10): the LH2 sweep capture. The bootloader starts the LH2 driver at
+///   app start when the robot holds a calibration (`_load_calibration`, `:412`,
+///   then DotBot-libs `bsp/nrf/lh2_default.c` enables SPIM4 in the NVIC); the
+///   first sweep then raises SPIM4 in the app. Handled by [`SPIM4`], which
+///   forwards it to the secure LH2 driver.
+///
+/// Every other entry goes to [`UnhandledIrq`], which disables that IRQ and
+/// returns instead of looping until WDT0 resets the robot (cortex-m-rt's
+/// DefaultHandler loops).
 #[link_section = ".vector_table.interrupts"]
 #[no_mangle]
 pub static __INTERRUPTS: [Vector; N_IRQ] = {
     let mut v = [const {
         Vector {
-            handler: DefaultHandler,
+            handler: UnhandledIrq,
         }
     }; N_IRQ];
+    v[SPIM4_IRQN] = Vector { handler: SPIM4 };
     v[IPC_IRQN] = Vector { handler: IPC };
     v
 };
@@ -47,6 +63,32 @@ pub static __INTERRUPTS: [Vector; N_IRQ] = {
 #[no_mangle]
 pub unsafe extern "C" fn IPC() {
     sw::ipc_isr(on_downlink);
+}
+
+/// SPIM4_IRQHandler: one LH2 sweep captured. The secure side clears the event
+/// and queues the sweep; the solve runs later, inside `swarmit_keep_alive`.
+#[no_mangle]
+pub unsafe extern "C" fn SPIM4() {
+    sw::localization_handle_isr();
+}
+
+/// Last device IRQ that reached [`UnhandledIrq`], plus one (0: none).
+pub static UNHANDLED: AtomicU32 = AtomicU32::new(0);
+
+/// Any other device IRQ: disable it in the (non-secure) NVIC and return, so a
+/// stray source costs one interrupt, not a watchdog reset. The main loop logs it.
+#[no_mangle]
+pub unsafe extern "C" fn UnhandledIrq() {
+    const ICSR: *const u32 = 0xE000_ED04 as *const u32; // SCB->ICSR, VECTACTIVE in [8:0]
+    const NVIC_ICER: *mut u32 = 0xE000_E180 as *mut u32;
+    let active = ICSR.read_volatile() & 0x1FF;
+    if active >= 16 {
+        let irq = (active - 16) as usize;
+        if irq < N_IRQ {
+            NVIC_ICER.add(irq / 32).write_volatile(1 << (irq % 32));
+        }
+        UNHANDLED.store(irq as u32 + 1, Ordering::Relaxed);
+    }
 }
 
 /// Enable IPC_IRQn in the (non-secure) NVIC. The bootloader already enabled it

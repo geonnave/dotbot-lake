@@ -10,8 +10,14 @@
 //! - `0xED` marks the frame as ours. It is outside every first byte the
 //!   swarmit 0.12.0 network core claims for itself (0x80-0x8F, 0xA3) and the
 //!   mari metrics types (0x90-0x9C), so the network core passes it to the app.
-//! - `kind` is the EDHOC message number (1 to 4), [`KIND_ERROR`], or
-//!   [`KIND_TRIGGER`] (host to robot: run one handshake now).
+//! - `kind` is the EDHOC message number (1 to 4), [`KIND_ERROR`],
+//!   [`KIND_TRIGGER`] (host to robot: run one handshake now), or one of the
+//!   two charging-zone kinds (robot to host):
+//!   [`KIND_ZONE_M1`] is message_1 of a zone request, `[0xED, 0x11, session,
+//!   zone id, message_1]`; the rest of that handshake uses kinds 2 to 4 as
+//!   usual. [`KIND_ZONE_EXIT`], `[0xED, 0x12, session, zone id]`, says the
+//!   robot left the zone, so the charger closes the session it opened in
+//!   `session`.
 //! - `session` is chosen by the robot for each handshake attempt and echoed by
 //!   the host, so either side drops replies that belong to an older handshake.
 //!   In a trigger frame the same byte is a nonce chosen by the host: the robot
@@ -30,6 +36,12 @@ pub const KIND_M4: u8 = 4;
 pub const KIND_ERROR: u8 = 0x0F;
 /// Host to robot, `[MAGIC, KIND_TRIGGER, nonce]`: start one handshake.
 pub const KIND_TRIGGER: u8 = 0x10;
+
+/// Robot to host, `[MAGIC, KIND_ZONE_M1, session, zone_id, message_1..]`:
+/// a LAKE handshake that asks the charger for access to zone `zone_id`.
+pub const KIND_ZONE_M1: u8 = 0x11;
+/// Robot to host, `[MAGIC, KIND_ZONE_EXIT, session, zone_id]`: left the zone.
+pub const KIND_ZONE_EXIT: u8 = 0x12;
 
 /// Error codes carried in a [`KIND_ERROR`] frame.
 pub const ERR_MESSAGE_2: u8 = 2; // robot could not process message_2

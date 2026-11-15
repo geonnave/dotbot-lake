@@ -7,8 +7,10 @@
 //! the bootloader running on the robot. See the README for how to re-check it.
 //!
 //! swarmit 0.12.0 exports 16 veneers (`device/bootloader/Source/cmse_implib.h`).
-//! The 11 with scalar or byte-buffer arguments are bound here; the 5 Lighthouse
-//! (LH2) localization veneers take C structs and are left out until needed.
+//! 14 are bound here: the 11 with scalar or byte-buffer arguments and 3 of the
+//! 5 Lighthouse (LH2) localization veneers (position, fix, SPIM4 handler). The
+//! other two (`get_raw_counts`, `get_lines`) are left out: raw counts start LH2
+//! even without a calibration and consume the sweeps the solver needs.
 //!
 //! The secure side validates every pointer against non-secure memory and
 //! silently does nothing on a bad one. Veneers that touch the shared log or
@@ -21,6 +23,17 @@
 
 /// Callback handed to [`swarmit_ipc_isr`]: `(payload_ptr, payload_len)`.
 pub type IpcCallback = extern "C" fn(*const u8, usize);
+
+/// `position_2d_t` (swarmit 0.12.0 `localization.h:28-31`): x and y in mm in the
+/// site frame of the calibration. The C struct is packed, but two `uint32_t`
+/// have no padding either way, and the veneers require 4-byte alignment
+/// (`POSITION_2D_ALIGN`), which `repr(C)` gives.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Position2d {
+    pub x: u32,
+    pub y: u32,
+}
 
 extern "C" {
     /// Feed WDT0 (1 s) and refresh battery + position in shared RAM.
@@ -46,6 +59,14 @@ extern "C" {
     pub fn swarmit_get_min_tx_interval_us() -> u32;
     /// One SAADC sample on `channel`.
     pub fn swarmit_saadc_read(channel: u8, value: *mut u16);
+    /// The last published LH2 position (thread context: takes the mutex).
+    pub fn swarmit_localization_get_position(position: *mut Position2d);
+    /// The last published LH2 position and the sequence number of the solve it
+    /// came from (0 = no solve yet). Thread context: takes the mutex.
+    pub fn swarmit_localization_get_fix(position: *mut Position2d) -> u32;
+    /// Handle a SPIM4 END event (one LH2 sweep capture). Call it from the app's
+    /// SPIM4 handler (IRQ 10), which the bootloader retargets to the app.
+    pub fn swarmit_localization_handle_isr();
 }
 
 /// Feed the watchdog. Call at least once per second.
@@ -112,6 +133,37 @@ pub fn battery_level() -> u16 {
 #[inline]
 pub fn min_tx_interval_us() -> u32 {
     unsafe { swarmit_get_min_tx_interval_us() }
+}
+
+/// The last LH2 fix: `(sequence, position)`.
+///
+/// The solve does not run here: it runs inside [`keep_alive`], on sweeps the
+/// SPIM4 handler ([`localization_handle_isr`]) captured (swarmit 0.12.0
+/// `cmse_implib.c:41-57`, `:155-161`). Both are needed for the sequence to move.
+/// `sequence` starts at 0 and advances by one per published solve, so 0 means
+/// no fix since the app started (no calibration, no Lighthouse in view, or the
+/// SPIM4 handler missing), and an unchanged value means the same measurement
+/// read twice. Positions are mm in the site frame of the calibration.
+#[inline]
+pub fn get_fix() -> (u32, Position2d) {
+    let mut p = Position2d::default();
+    let seq = unsafe { swarmit_localization_get_fix(&mut p) };
+    (seq, p)
+}
+
+/// The last published LH2 position, without the sequence (see [`get_fix`]).
+#[inline]
+pub fn get_position() -> Position2d {
+    let mut p = Position2d::default();
+    unsafe { swarmit_localization_get_position(&mut p) };
+    p
+}
+
+/// Forward a SPIM4 interrupt to the secure LH2 driver. Handler mode only, from
+/// the SPIM4 vector; it clears EVENTS_END itself and takes no mutex.
+#[inline]
+pub fn localization_handle_isr() {
+    unsafe { swarmit_localization_handle_isr() }
 }
 
 /// Initialise the network-core RNG. Call once before [`fill_random`].
