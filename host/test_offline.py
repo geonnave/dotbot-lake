@@ -5,7 +5,9 @@
 No radio, no broker. A lakers-python Initiator plays the robot, with the
 robot's credentials and framing, and feeds its frames to the same
 ResponderSessions that host/responder.py uses. Proves the framing, the
-retransmission handling and that CRED_I / CRED_R match on both sides.
+retransmission handling, that CRED_I / CRED_R match on both sides, and the
+per-device identity (host/identity.py): derivation, kid = device id, and the
+binding of the kid to the radio source address.
 
     python host/test_offline.py        # or: python -m pytest host/test_offline.py
 """
@@ -19,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lakers  # noqa: E402
 
+import identity  # noqa: E402
 from edhoc_frame import (  # noqa: E402
     CRED_I,
     CRED_R,
@@ -38,14 +41,29 @@ from edhoc_frame import (  # noqa: E402
 )
 
 ROBOT = 0x35DDE85B43ECA461
+OTHER = 0x0123456789ABCDEF
+
+# Known answers shared with device-identity/src/lib.rs (the Rust derivation the
+# robot runs): public key x for three device ids.
+VECTORS = {
+    0x35DDE85B43ECA461: "54f0604401fb5f267f7dfdc1d88d4ac6f24aea8af7928357eb364e199c35eb9a",
+    0x0000000000000001: "92917d1a01c863865bdc703e45f0f6f0ccf3876b48ddf9b4ddcc720eefc4e303",
+    0xFFFFFFFFFFFFFFFF: "24852f686d8c51d2b2aabae751601a2295cf021922ae01147587ecd4d0985ca5",
+}
+CCS_35DD = (
+    "a202703335444445383542343345434134363108a101a50102024835dde85b43eca461200121582054f0"
+    "604401fb5f267f7dfdc1d88d4ac6f24aea8af7928357eb364e199c35eb9a22582013a3f46c40f44a08e6"
+    "3897d1e16611a782297fda3ab2a0f01fbdf88259e1e878"
+)
 
 
 class Robot:
     """The robot's side of lakers-initiator, in lakers-python."""
 
-    def __init__(self, session: int, cred_i: bytes = CRED_I, i: bytes = I):
+    def __init__(self, session: int, device_id: int = ROBOT, cred_i: bytes | None = None, i: bytes | None = None):
         self.session = session
-        self.cred_i, self.i = cred_i, i
+        self.cred_i = identity.ccs(device_id) if cred_i is None else cred_i
+        self.i = identity.derive_private_key(device_id) if i is None else i
         self.initiator = lakers.EdhocInitiator()
 
     def message_1(self) -> bytes:
@@ -69,9 +87,18 @@ class Robot:
         return key_id(secret, salt)
 
 
-def _host():
+def _host(**kwargs):
     results, logs = [], []
-    return ResponderSessions(log=logs.append, on_result=results.append), results, logs
+    return ResponderSessions(log=logs.append, on_result=results.append, **kwargs), results, logs
+
+
+def _run(host, src, robot):
+    """Full handshake from radio address `src`; (robot key_id or None, last reply)."""
+    m2 = host.handle(src, robot.message_1())
+    reply = host.handle(src, robot.message_3(m2))
+    if decode(reply)[0] != KIND_M4:
+        return None, reply
+    return robot.finish(reply), reply
 
 
 def test_handshake():
@@ -86,6 +113,9 @@ def test_handshake():
     assert r.key_id == robot_key
     assert r.prk_out == bytes(robot.prk_out)
     assert max(r.sizes) + HEADER_LEN <= MAX_FRAME
+    # message_3: 8 more kid bytes than the 1-byte test kid, and the ciphertext
+    # (26 B) now needs a 2-byte bstr header: 19 + 8 + 1.
+    assert r.sizes[2] == 28
     print(f"handshake OK: sizes={r.sizes} key={r.key_id}")
 
 
@@ -123,6 +153,48 @@ def test_wrong_initiator_credential_is_rejected():
     reply = host.handle(ROBOT, robot.message_3(m2))
     assert decode(reply) == (KIND_ERROR, 9, bytes([ERR_MESSAGE_3]))
     assert not results
+
+
+def test_derivation_is_deterministic_and_matches_rust():
+    for device_id, x in VECTORS.items():
+        assert identity.public_key(device_id)[0].hex() == x
+        assert identity.derive_private_key(device_id) == identity.derive_private_key(device_id)
+    assert identity.ccs(ROBOT).hex() == CCS_35DD
+    cred = lakers.Credential(identity.ccs(ROBOT))
+    assert bytes(cred.kid()) == ROBOT.to_bytes(8, "big")
+    assert identity.public_key(ROBOT) != identity.public_key(OTHER)
+
+
+def test_two_devices_get_different_keys():
+    host, results, _ = _host()
+    key_a, _ = _run(host, ROBOT, Robot(session=3, device_id=ROBOT))
+    key_b, _ = _run(host, OTHER, Robot(session=3, device_id=OTHER))
+    assert key_a and key_b and key_a != key_b
+    assert [r.src for r in results] == [ROBOT, OTHER]
+    assert results[0].key_id == key_a and results[1].key_id == key_b
+
+
+def test_identity_must_match_source_address():
+    host, results, logs = _host()
+    # OTHER's (valid) identity, sent from ROBOT's radio address.
+    key, reply = _run(host, ROBOT, Robot(session=5, device_id=OTHER))
+    assert key is None and decode(reply) == (KIND_ERROR, 5, bytes([ERR_MESSAGE_3]))
+    assert not results
+    assert any("does not match source address" in m for m in logs)
+    # The same handshake passes with the binding turned off.
+    host, results, _ = _host(bind=False)
+    key, _ = _run(host, ROBOT, Robot(session=5, device_id=OTHER))
+    assert key == results[0].key_id
+
+
+def test_legacy_credential_only_with_flag():
+    robot = lambda: Robot(session=6, cred_i=CRED_I, i=I)  # noqa: E731
+    host, results, _ = _host()
+    key, reply = _run(host, ROBOT, robot())
+    assert key is None and decode(reply) == (KIND_ERROR, 6, bytes([ERR_MESSAGE_3]))
+    host, results, _ = _host(legacy_cred=True)
+    key, _ = _run(host, ROBOT, robot())
+    assert key == results[0].key_id and results[0].sizes[2] == 19
 
 
 def test_foreign_frames_are_ignored():

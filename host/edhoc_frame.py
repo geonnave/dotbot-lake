@@ -25,6 +25,8 @@ from typing import Callable
 
 import lakers
 
+import identity
+
 MAGIC = 0xED
 HEADER_LEN = 3
 KIND_M1, KIND_M2, KIND_M3, KIND_M4 = 1, 2, 3, 4
@@ -39,8 +41,10 @@ ERR_ROBOT = {2: "robot rejected message_2", 4: "robot rejected message_4"}
 # Max mari payload: a 255-byte radio frame minus the 21-byte mari header.
 MAX_FRAME = 234
 
-# RFC 9528 / RFC 9529-style test credentials, the same as the robot's
-# (lakers-selftest and lakers-initiator). Keys are identified by reference (kid).
+# RFC 9528 / RFC 9529-style test credentials (lakers-selftest). Keys are
+# identified by reference (kid). lakers-initiator uses CRED_R and its own
+# per-device CRED_I (host/identity.py); the shared CRED_I below is accepted only
+# with ResponderSessions(legacy_cred=True), i.e. responder.py --legacy-cred.
 CRED_I = bytes.fromhex(
     "A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001"
     "215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258"
@@ -115,6 +119,10 @@ class ResponderSessions:
     on_result: Callable[[Result], None] | None = None
     clock: Callable[[], float] = time.monotonic
     sessions: dict[tuple[int, int], _Session] = field(default_factory=dict)
+    # Identity (host/identity.py): also accept the shared test CRED_I, and
+    # require the kid to equal the radio source address.
+    legacy_cred: bool = False
+    bind: bool = True
 
     def handle(self, src: int, frame: bytes) -> bytes | None:
         decoded = decode(frame)
@@ -174,7 +182,9 @@ class ResponderSessions:
         c0 = time.perf_counter()
         try:
             id_cred_i, _ead_3 = sess.responder.parse_message_3(m3)
-            valid_cred_i = lakers.credential_check_or_fetch(id_cred_i, CRED_I)
+            valid_cred_i = identity.resolve_cred_i(
+                src, id_cred_i, legacy_cred=CRED_I if self.legacy_cred else None, bind=self.bind
+            )
             prk_out = sess.responder.verify_message_3(valid_cred_i)
             m4 = sess.responder.prepare_message_4()
             secret = sess.responder.edhoc_exporter(0, [], 16)

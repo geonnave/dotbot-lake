@@ -131,13 +131,28 @@ def main():
     parser.add_argument("--conn", help="override conn (mqtt[s]://host:port or serial port)")
     parser.add_argument("--swarm-id", help="override swarm_id (hex)")
     parser.add_argument("-v", "--verbose", action="store_true", help="print every frame")
+    parser.add_argument(
+        "--legacy-cred",
+        action="store_true",
+        help="also accept the shared test CRED_I (main-branch lakers-initiator), not address-bound",
+    )
+    parser.add_argument(
+        "--no-bind",
+        action="store_true",
+        help="accept a device identity whose kid differs from the radio source address (debug)",
+    )
     args = parser.parse_args()
 
     device = int(args.device, 16) if args.device else None
     conn, swarm_id, user, password = resolve_connection(args.conn, args.swarm_id)
 
     lock = threading.Lock()
-    sessions = ResponderSessions(log=lambda m: print(m, flush=True), on_result=print_result)
+    sessions = ResponderSessions(
+        log=lambda m: print(m, flush=True),
+        on_result=print_result,
+        legacy_cred=args.legacy_cred,
+        bind=not args.no_bind,
+    )
     send = None
 
     def on_frame(src: int, next_proto: int, payload: bytes):
