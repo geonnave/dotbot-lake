@@ -21,6 +21,22 @@
 //! RGB LED shows it: yellow while running, then green on success or red on
 //! failure, held until the next trigger. Off while not joined.
 //!
+//! Charging zone (milestone 1, robots carried by hand; `lake-zone`): with an
+//! LH2 fix, the robot also runs a handshake on its own when it is carried to
+//! the line of the charging zone (zones.toml, baked in at build time), with
+//! the zone id in the first frame ([`frame::KIND_ZONE_M1`]). LED green: the
+//! charger accepted and opened a charging session billed to this robot; red:
+//! refused (or no answer). Carried back out, it tells the charger
+//! ([`frame::KIND_ZONE_EXIT`]) and turns blue. Without a fix (robot not
+//! calibrated, no Lighthouse in view) the zone logic stays off and only Run
+//! triggers start a handshake. Run triggers are ignored while the robot is in
+//! the zone (green or red).
+//!
+//! The LH2 position comes from the secure side (`swarmit_localization_get_fix`);
+//! the solve runs inside `swarmit_keep_alive`, on sweeps the SPIM4 handler in
+//! `rx.rs` forwards. Once a second, while fixes keep coming, the robot logs
+//! `pos x=.. y=.. seq=..` (mm, site frame).
+//!
 //! Credentials: CRED_I is this robot's own identity, derived at boot from its
 //! device id (`device-identity`, demo grade: the master secret is public), with
 //! kid = the 8-byte device id, sent by reference. The host recomputes it from
@@ -48,6 +64,7 @@ use lakers_crypto_rustcrypto::Crypto;
 
 use hw::led::{self, Color};
 use hw::timer0;
+use lake_zone::{Event as ZoneEvent, State as ZoneState, ZoneFsm};
 
 // The host's credential: the RFC 9528 test CRED_R (by reference / KID).
 const CRED_R: &[u8] = &hex!("A2026008A101A5010202410A2001215820BBC34960526EA4D32E940CAD2A234148DDC21791A12AFBCBAC93622046DD44F02258204519E257236B2A0CE2023F0931F1F386CA7AFDA64FCDE0108C224C51EABF6072");
@@ -59,6 +76,10 @@ const SENDS: u32 = 4;
 const KEEP_ALIVE_US: u32 = 100_000;
 /// Floor on the gap between two uplinks when the joined schedule reports none.
 const MIN_UPLINK_GAP_US: u32 = 20_000;
+/// How often the idle loop reads the LH2 fix (the solve runs at keep_alive).
+const FIX_POLL_US: u32 = 100_000;
+/// At most one `pos` log line this often, and only for a new fix.
+const POS_LOG_US: u32 = 1_000_000;
 
 type RcCrypto = Crypto<ChaCha20Rng>;
 
@@ -102,6 +123,14 @@ enum Failure {
     Edhoc(&'static str, EDHOCError),
     /// The host sent an error frame (code).
     Host(u8),
+}
+
+/// What ends the idle wait.
+enum Work {
+    /// A Run trigger with this nonce: a plain handshake.
+    Run(u8),
+    /// The robot reached the charging zone at (x, y): a zone request.
+    Zone(u32, u32),
 }
 
 enum Rx {
@@ -209,7 +238,8 @@ impl App {
     ) -> Result<usize, Failure> {
         for attempt in 1..=SENDS {
             if attempt > 1 {
-                log!(self, "hs {} s={:02X}: no m{}, resend m{} ({}/{})", run, session, reply, request[1], attempt, SENDS);
+                let sent = if request[1] == frame::KIND_ZONE_M1 { frame::KIND_M1 } else { request[1] };
+                log!(self, "hs {} s={:02X}: no m{}, resend m{} ({}/{})", run, session, reply, sent, attempt, SENDS);
             }
             self.send(request);
             *sends = attempt;
@@ -229,7 +259,9 @@ impl App {
         self.send(&f[..n]);
     }
 
-    fn handshake(&mut self, run: u32, session: u8) -> Result<Stats, Failure> {
+    /// One handshake. With `zone`, message_1 goes out as a zone request
+    /// (`[0xED, KIND_ZONE_M1, session, zone id, message_1]`).
+    fn handshake(&mut self, run: u32, session: u8, zone: Option<u8>) -> Result<Stats, Failure> {
         let cred_i = Credential::parse_ccs(&self.cred_i).map_err(|e| Failure::Edhoc("cred_i", e))?;
         let cred_r = Credential::parse_ccs(CRED_R).unwrap();
         let crypto = self.crypto();
@@ -254,7 +286,17 @@ impl App {
         cpu_us += timer0::now_us().wrapping_sub(c);
         self.keep_alive();
 
-        let n = frame::encode(&mut txbuf, frame::KIND_M1, session, message_1.as_slice());
+        let n = match zone {
+            None => frame::encode(&mut txbuf, frame::KIND_M1, session, message_1.as_slice()),
+            Some(id) => {
+                let mut p = [0u8; frame::MAX_FRAME];
+                let m1 = message_1.as_slice();
+                let len = (1 + m1.len()).min(p.len());
+                p[0] = id;
+                p[1..len].copy_from_slice(&m1[..len - 1]);
+                frame::encode(&mut txbuf, frame::KIND_ZONE_M1, session, &p[..len])
+            }
+        };
         let m1_frame = txbuf;
         let len = self.exchange(run, session, &m1_frame[..n], frame::KIND_M2, &mut rxbuf, &mut sends_m1)?;
         let message_2 = EdhocMessageBuffer::new_from_slice(&rxbuf[frame::HEADER_LEN..len])
@@ -362,6 +404,14 @@ fn main() -> ! {
     // LED while idle and joined: blue until the first result, then that result.
     let mut idle_color = Color::Blue;
     let mut rxbuf = [0u8; rx::SLOT_LEN];
+
+    let mut zone = ZoneFsm::new(lake_zone::CHARGER);
+    // The session byte of the handshake that opened the current zone session.
+    let mut zone_session: Option<u8> = None;
+    let mut last_fix_poll = timer0::now_us();
+    let mut last_pos_log = timer0::now_us().wrapping_sub(POS_LOG_US);
+    let mut logged_seq: u32 = 0;
+    let mut unhandled_seen: u32 = 0;
     loop {
         // Uplinks are dropped until the node has joined a gateway.
         if sw::min_tx_interval_us() == 0 {
@@ -379,28 +429,88 @@ fn main() -> ! {
                 "identity: kid={:016X} pk={:02x}{:02x}{:02x}{:02x} derived in {}ms",
                 device_id, identity.x[0], identity.x[1], identity.x[2], identity.x[3], derive_us / 1000
             );
+            let z = zone.zone();
+            log!(
+                app,
+                "zone {}: id={} rect=({}, {}) {}x{} margin={} mm, logic off until the first LH2 fix",
+                z.name, z.id, z.rect.x, z.rect.y, z.rect.w, z.rect.h, z.margin_mm
+            );
             announced = true;
         }
 
-        // Idle until a trigger with a new nonce arrives (or the node leaves).
-        let mut trigger = None;
-        while trigger.is_none() && sw::min_tx_interval_us() != 0 {
+        // Idle until a Run trigger with a new nonce arrives, the robot reaches
+        // the charging zone, or the node leaves.
+        let mut work = None;
+        while work.is_none() && sw::min_tx_interval_us() != 0 {
             app.tick();
             if let Some(n) = rx::pop(&mut rxbuf) {
                 if n >= frame::HEADER_LEN && rxbuf[1] == frame::KIND_TRIGGER && last_nonce != Some(rxbuf[2]) {
-                    trigger = Some(rxbuf[2]);
+                    let nonce = rxbuf[2];
+                    if matches!(zone.state(), ZoneState::Authorized | ZoneState::Refused) {
+                        last_nonce = Some(nonce);
+                        log!(app, "trigger {:02X} ignored: in zone {}", nonce, zone.zone().name);
+                    } else {
+                        work = Some(Work::Run(nonce));
+                    }
                 }
             }
+
+            let now = timer0::now_us();
+            if work.is_none() && now.wrapping_sub(last_fix_poll) >= FIX_POLL_US {
+                last_fix_poll = now;
+                let (seq, p) = sw::get_fix();
+                let name = zone.zone().name;
+                match zone.on_fix(seq, p.x, p.y) {
+                    ZoneEvent::FirstFix => log!(app, "zone {}: first fix at ({}, {}), logic on", name, p.x, p.y),
+                    ZoneEvent::Request => work = Some(Work::Zone(p.x, p.y)),
+                    ZoneEvent::Left { was_open } => {
+                        match zone_session.take() {
+                            Some(s) if was_open => {
+                                let mut f = [0u8; frame::MAX_FRAME];
+                                let n = frame::encode(&mut f, frame::KIND_ZONE_EXIT, s, &[zone.zone().id]);
+                                app.send(&f[..n]);
+                                log!(app, "zone {}: left at ({}, {}), session closed s={:02X}", name, p.x, p.y, s);
+                            }
+                            _ => log!(app, "zone {}: left at ({}, {})", name, p.x, p.y),
+                        }
+                        idle_color = Color::Blue;
+                        led::set(idle_color);
+                    }
+                    _ => {}
+                }
+                if seq != 0 && seq != logged_seq && now.wrapping_sub(last_pos_log) >= POS_LOG_US {
+                    logged_seq = seq;
+                    last_pos_log = now;
+                    log!(app, "pos x={} y={} seq={}", p.x, p.y, seq);
+                }
+            }
+
+            let unhandled = rx::UNHANDLED.load(core::sync::atomic::Ordering::Relaxed);
+            if unhandled != unhandled_seen {
+                unhandled_seen = unhandled;
+                log!(app, "irq: unexpected IRQ {} disabled", unhandled.wrapping_sub(1));
+            }
         }
-        let Some(nonce) = trigger else { continue };
-        last_nonce = Some(nonce);
+        let Some(work) = work else { continue };
 
         run += 1;
         session = session.wrapping_add(1);
         led::set(Color::Yellow);
-        log!(app, "hs {} s={:02X}: trigger {:02X}", run, session, nonce);
+        let zone_id = match work {
+            Work::Run(nonce) => {
+                last_nonce = Some(nonce);
+                log!(app, "hs {} s={:02X}: trigger {:02X}", run, session, nonce);
+                None
+            }
+            Work::Zone(x, y) => {
+                log!(app, "hs {} s={:02X}: zone {} request at ({}, {})", run, session, zone.zone().name, x, y);
+                Some(zone.zone().id)
+            }
+        };
 
-        match app.handshake(run, session) {
+        let result = app.handshake(run, session, zone_id);
+        let accepted = result.is_ok();
+        match result {
             Ok(s) => {
                 idle_color = Color::Green;
                 log!(
@@ -418,6 +528,16 @@ fn main() -> ! {
                     Failure::Edhoc(step, e) => log!(app, "hs {} s={:02X}: FAIL {}: {:?}", run, session, step, e),
                     Failure::Host(code) => log!(app, "hs {} s={:02X}: FAIL host error {}", run, session, code),
                 }
+            }
+        }
+        if zone_id.is_some() {
+            let name = zone.zone().name;
+            match zone.on_result(accepted) {
+                ZoneEvent::Opened => {
+                    zone_session = Some(session);
+                    log!(app, "zone {}: session open s={:02X}", name, session);
+                }
+                _ => log!(app, "zone {}: refused s={:02X}", name, session),
             }
         }
         led::set(idle_color);
