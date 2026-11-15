@@ -1,4 +1,4 @@
-/* dotbot-lake live view: a swarm of DotBots running EDHOC (lakers) against the host Responder.
+/* dotbot-lake live view: a swarm of DotBots running LAKE / EDHOC (lakers) against the host Responder.
  *
  * Data: the responder (host/responder.py --publish, see host/events.py) publishes one JSON event per
  * step on dotbot-lake/<swarm>/events, the last finished handshake on .../last (retained), its own
@@ -15,9 +15,9 @@
 
 const APP = {
   text: {
-    title: "DotBot <b>EDHOC</b> live",
-    subtitle: "lakers (Rust EDHOC, RFC 9528) on each robot, a lakers-python Responder on the server",
-    server: "EDHOC Responder",
+    title: "DotBot <b>LAKE</b> <small>EDHOC</small> live",
+    subtitle: "The LAKE handshake (EDHOC, RFC 9528) in Rust with lakers on each robot, a lakers-python Responder on the server",
+    server: "LAKE <small>EDHOC</small> Responder",
     serverSub: { live: "lakers-python · server", demo: "simulated" },
     broker: { on: "Broker connected", off: "Broker offline", wait: "Broker connecting" },
     responder: { on: "Responder online", off: "Responder offline", wait: "Responder unknown", demo: "Responder simulated" },
@@ -43,7 +43,7 @@ const APP = {
     ],
     bind: { ok: "kid = radio address", mismatch: "kid is not the radio address", off: "address check off", legacy: "shared test key" },
     footer:
-      'EDHOC (<a href="https://www.rfc-editor.org/rfc/rfc9528" target="_blank" rel="noopener">RFC 9528</a>) with ' +
+      'LAKE handshake (EDHOC, <a href="https://www.rfc-editor.org/rfc/rfc9528" target="_blank" rel="noopener">RFC 9528</a>) with ' +
       '<a href="https://github.com/lake-rs/lakers" target="_blank" rel="noopener">lakers</a> on ' +
       '<a href="https://pydotbot.readthedocs.io/" target="_blank" rel="noopener">DotBots</a> (Inria AIO), ' +
       "inside the swarmit TrustZone sandbox, over the Mari radio. Message sizes in bytes. " +
@@ -785,7 +785,7 @@ function boot() {
   const T = APP.text;
   $("title").innerHTML = T.title;
   $("subtitle").textContent = T.subtitle;
-  $("srv-name").textContent = T.server;
+  $("srv-name").innerHTML = T.server;
   $("demo-banner").innerHTML = T.demoBanner;
   $("hint-demo").textContent = T.hintButton;
   $("feed-title").textContent = T.feedTitle;

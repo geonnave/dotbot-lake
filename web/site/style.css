@@ -252,3 +252,7 @@ footer a { color: var(--accent); text-decoration: none; }
 .run:disabled { opacity: 0.45; cursor: not-allowed; }
 .run:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .sheet .run { width: 100%; margin-top: 12px; }
+
+/* LAKE is the protocol name now; EDHOC (RFC 9528) stays as the secondary label */
+.brand h1 small { font-size: 0.5em; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; margin-left: 2px; vertical-align: 0.35em; }
+#srv-name small { font-size: 0.7em; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
