@@ -11,7 +11,9 @@ wrong.
 dotbot-lake/
 ├── lakers-selftest/     sandbox app: EDHOC initiator + responder loopback in one image
 ├── lakers-initiator/    sandbox app: EDHOC initiator, host responder over mari (phase 2)
-├── host/                responder.py (lakers-python responder), edhoc_frame.py, test_offline.py
+├── host/                responder.py (lakers-python responder), edhoc_frame.py, events.py, test_offline.py
+├── server/              the responder as a deploy-server backend: start, requirements.txt, links to host/
+├── web/                 live page (site/: index.html, app.js, style.css; build.py)
 ├── swarmit-nsc/         extern "C" bindings + vendored NSC import library (cmse_veneers.o)
 ├── lakers/              git submodule, lake-rs/lakers pinned to cac9ef7 (main, 2026-11-13)
 ├── scripts/build.sh     cargo build -p <crate> --release + rust-objcopy -> <crate>.bin
@@ -155,6 +157,33 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
 ./scripts/verify-veneers.sh              # import library == release map
 ```
 
+## Live page, events and the server backend
+
+- `responder.py --publish` publishes on the broker it already uses: `dotbot-lake/<swarm>/events` (one
+  JSON object per step: m1..m4, resend, ok, fail, plus robot_ok / robot_resend / robot_fail parsed from
+  the robots' swarmit log lines, which the responder also reads), `.../last` (retained, last finished
+  handshake) and `.../responder` (retained, `{"online": ...}`, the LWT sets it false). `<swarm>` is
+  swarm_id in lower case. `events.clean()` keeps a closed list of keys; never add the PRK_out, the OSCORE
+  master secret or the salt, and keep `key` at 4 bytes. `x`, `y` (LH2 metres) are allowed for the map.
+- Secrets are printed only with `-v`.
+- Credentials for a robot come from `responder_credentials(src)` in `edhoc_frame.py`, the one place to
+  change for per-robot identities.
+- `responder.py` runs without pydotbot when `--conn`, `--swarm-id` and `DOTBOT_MQTT_USER` /
+  `DOTBOT_MQTT_PASS` are given (the server has no pydotbot: it pulls pygame, which has no aarch64 wheel
+  for the server's Python 3.14). `server/requirements.txt` pins what it needs instead.
+- The backend: geo-apps `infra/` runs `server/start` as `app-worker@dotbot-lake` on the deploy VPS (MQTT
+  user `lake-responder`, config in `/srv/apps-data/dotbot-lake/worker.env` there, swarm A001). geo-apps
+  `infra/RUNBOOK.md`, sections "App workers" and "dotbot-lake". Deploy from geo-apps:
+  `infra/deploy.sh dotbot-lake --prod` (page + backend) or `--worker` (backend only).
+- Only one responder may answer a swarm: stop the backend before running `host/responder.py` against
+  the same swarm (`ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'`).
+- `web/site/app.js` keeps all text and settings in the `APP` object. The robot drawing is a port of
+  PyDotBot console-web `BotGlyph.tsx` (board level) with the dotbot-v3 record from PyDotBot
+  `dotbot/robots.py`; colours follow its `tokens.css`. Layout: `gridLayout` (fallback, tuned for 1 to 5
+  robots) and `mapLayout` (by `x`, `y`; the Map button is enabled once a robot reports a position).
+- Test the page: `python3 web/build.py --out /tmp/site`, serve it, open `?demo=1` (no broker needed), at
+  360 and 390 px and desktop.
+
 ## Flash and monitor
 
 Run from this directory so `dotbot.toml` is found (`dotbot config show` prints what
@@ -186,8 +215,8 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 
 ## Next steps
 
-- Phase 2 is built (`lakers-initiator` + `host/`); validate it on hardware.
-- Then a demo.
+- Phase 2 works on hardware (15 Nov 2026, robot 35DDE85B43ECA461, responder on the deploy server).
+- Robot positions on the live page; per-robot identities (branch `device-id`).
 
 ## Rules
 
