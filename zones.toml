@@ -19,5 +19,6 @@ margin_mm = 100       # the robot asks for access once inside rect + margin
 hysteresis_mm = 50    # and counts as gone once outside rect + margin + hysteresis
 session_s = 30        # session length for the session-end stage; not enforced yet
 # Stage 1, plain LAKE: the charger's own allow list, by device id (= kid, 16 hex
-# digits). Any other robot authenticates but is refused.
-allow = ["35DDE85B43ECA461"]
+# digits). Any other robot authenticates but is refused: in the demo swarm,
+# 58C2998D93247C0C is left out on purpose, so the page shows a refusal.
+allow = ["35DDE85B43ECA461", "4E28D141EC178D1B"]
