@@ -51,7 +51,7 @@ const APP = {
   },
   broker: {
     viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
-    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/responder", "dotbot-lake/+/robots"],
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots"],
     cmdGapMs: 2000, // per robot; the responder enforces its own limits too
     cmdAllGapMs: 5000,
     reconnectMs: 4000,
@@ -763,7 +763,7 @@ function setMode(mode) {
   resetSwarm();
   const c = S.client;
   if (mode === "demo") {
-    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/robots"]);
+    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/robots"]);
     startDemo();
   } else if (c && c.connected) {
     c.unsubscribe(APP.broker.topics, () => c.subscribe(APP.broker.topics)); // resubscribe: retained "last" again

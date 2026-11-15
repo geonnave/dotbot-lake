@@ -5,6 +5,7 @@ Topics, on the same broker the responder uses (`<swarm>` = swarm_id, or "any"):
 
     dotbot-lake/<swarm>/events      one JSON object per step, not retained
     dotbot-lake/<swarm>/last        the last finished handshake (ok or fail), retained
+    dotbot-lake/<swarm>/last/<dev>  the same, per robot, retained (a new page shows every robot's result)
     dotbot-lake/<swarm>/responder   {"online": true|false, ...}, retained; the
                                     broker publishes the offline one as the will
     dotbot-lake/<swarm>/robots      {"robots": {"<dev>": {kid, pk, derive_ms}}, "t"},
@@ -182,6 +183,8 @@ class EventPublisher:
         self.client.publish(f"{self.base}/events", payload, qos=0)
         if event.get("ev") in FINAL:
             self.client.publish(f"{self.base}/last", payload, qos=1, retain=True)
+            if "dev" in event:
+                self.client.publish(f"{self.base}/last/{event['dev']}", payload, qos=1, retain=True)
 
     def close(self) -> None:
         offline = json.dumps({"online": False, "t": int(time.time() * 1000)})
