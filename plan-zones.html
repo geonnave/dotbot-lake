@@ -1,4 +1,4 @@
-<title>Restricted zones</title>
+<title>Charging zone</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -220,7 +220,7 @@ footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--gri
 .lede b { color: var(--text); font-weight: 600; }
 
 /* decision strip */
-.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
 .decision { background: var(--surface); padding: 14px 16px; display: grid; gap: 4px; align-content: start; min-width: 0; }
 .decision .k { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .decision .v { font-weight: 600; font-size: 15.5px; line-height: 1.3; }
@@ -294,6 +294,8 @@ footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--gri
 .question .rec { color: var(--muted); font-size: 13.5px; }
 .question .rec b { color: var(--text); }
 
+.finding pre.toml { margin: 0; background: var(--elevated); border-radius: 6px; padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; overflow-x: auto; color: var(--text); }
+.tag small { font-size: 0.85em; color: var(--muted); font-weight: 400; }
 svg text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
 </style>
 
@@ -346,119 +348,124 @@ svg text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; 
 /* ---------- all content lives here ---------- */
 const DATA = {
   meta: {
-    title: "Restricted zones",
-    eyebrow: "dotbot-lake · next demo · plan drafted 15 Nov 2026",
-    goal: "Robots roam the arena freely, but one area inside it is <b>restricted</b>. A robot that wants to enter stops at the line, runs an <b>EDHOC</b> handshake with the zone's gate, and goes in only when the gate says yes. Proposed story: the zone belongs to <b>someone else</b>, who decides through <b>ELA</b> (draft-ietf-lake-authz).",
-    note: "Planning and feasibility only. Nothing here is built yet. Builds on lakers-initiator (robot as EDHOC Initiator over mari) and the per-robot identity branch.",
-    tags: [["swarmit", "0.12.0"], ["pydotbot", "0.34.0"], ["lakers", "cac9ef7"], ["robots", "5 × DotBot v3"], ["arena", "2 × 2 m field"]]
+    title: "Charging zone",
+    eyebrow: "dotbot-lake · next demo · plan revised 15 Nov 2026",
+    goal: "Robots roam the arena freely, but they may charge only inside the <b>charging zone</b>. A robot that wants to charge stops at the line, authenticates to the charger with <b>LAKE</b> (EDHOC, RFC 9528), and drives in only when the charger says yes. The point: the station knows <b>which robot</b> is charging, so it can bill each session to that robot. Later, with <b>ELA</b> (draft-ietf-lake-authz), the charging operator decides which robots hold a charging contract.",
+    note: "Planning and feasibility only. Nothing here is built yet. Builds on lakers-initiator (robot as LAKE Initiator over mari) and the per-robot identity branch.",
+    tags: [["protocol", "<b>LAKE</b> <small>EDHOC</small>"], ["swarmit", "0.12.0"], ["pydotbot", "0.34.0"], ["lakers", "cac9ef7"], ["robots", "5 × DotBot v3"], ["arena", "2 × 2 m field"]]
   },
 
   states: {
-    free: { label: "Free", led: "var(--led-free)", d: "roams the field, no zone session" },
+    free: { label: "Free", led: "var(--led-free)", d: "roams the field, no session" },
     wait: { label: "Waiting at the line", led: "var(--led-wait)", d: "stopped, handshake running", blink: true },
-    ok:   { label: "Authorized inside", led: "var(--led-ok)", d: "lease valid, counting down" },
+    ok:   { label: "Charging", led: "var(--led-ok)", d: "authorized, session counting down" },
     no:   { label: "Refused / evicted", led: "var(--led-no)", d: "backs off or drives out" }
   },
 
   decisions: [
-    { k: "Scenario", v: "A pharmacy zone owned by a third party", d: "Robot = U, zone gate = V, zone owner's server = W with a per-zone ACL (ELA). Lease and eviction as the closing beats." },
-    { k: "Enforcement", v: "Hybrid", d: "Robot stops and asks; gate and owner decide; server watches secure-side positions and flags intruders." },
-    { k: "Position", v: "On the robot, already calibrated", d: "LH2 veneers return mm in the site frame. Needs a SPIM4 handler and 2 small bindings." },
-    { k: "Motion", v: "The biggest build item", d: "Today's image has no motor code. Plan: link the zone logic into the C sandbox dotbot app (waypoint follower)." },
-    { k: "Effort", v: "~2 days, 2 people", d: "Hand-carried checkpoint demo after ~5 h; moving robots by end of day 2 morning; ELA + eviction by end of day 2." }
+    { k: "Scenario", v: "A charging zone that bills per robot", d: "Robot = U, charger = V, charging operator's enrollment server = W (ELA). Session end and contract revocation as the closing beats." },
+    { k: "Order", v: "Plain LAKE first, then ELA", d: "Stage 1: the charger checks its own allow list. Stage 2: W authorizes robots of fleets with a charging contract." },
+    { k: "W", v: "A separate process", d: "The operator's enrollment server runs as its own service with its own key, so the third party is visibly separate." },
+    { k: "Enforcement", v: "Hybrid", d: "Robot stops and asks; charger and operator decide; server watches secure-side positions and flags unbilled robots." },
+    { k: "Position", v: "On the robot, already calibrated", d: "LH2 veneers return mm in the site frame. Needs the SPIM4 handler (step 1) and 2 small bindings." },
+    { k: "Motion", v: "Rust static library in the C dotbot app", d: "Zone + LAKE logic linked into the sandbox dotbot app, reusing its waypoint follower. Pure-Rust controller only as a fallback." },
+    { k: "Zone file", v: "One zones.toml in dotbot-lake", d: "Charging zone rectangle (mm, site frame) and policy. Drawn by the dotbot-lake map mode, not by the pydotbot console." },
+    { k: "Effort", v: "~2.5 days, 2 people", d: "Hand-carried plain LAKE demo after ~5 h; moving robots at ~13 h; ELA + session end at ~18 h." }
   ],
 
   arena: {
-    caption: "<b>Figure 1. The arena, one moment of the demo.</b> The C405 field (2 × 2 m, site frame: zero at the anchor, x right, y down, mm). The restricted zone is a plain named rectangle; the yellow band is the 100 mm margin where a robot stops and asks. LED colours are the ones the robots show. The dotted arrow is the waiting robot's next waypoint, held until the lease arrives.",
+    caption: "<b>Figure 1. The arena, one moment of the demo.</b> The C405 field (2 × 2 m, site frame: zero at the anchor, x right, y down, mm). The charging zone is a plain rectangle from dotbot-lake's zones.toml, with the charger on its right wall; the yellow band is the 100 mm margin where a robot stops and authenticates. LED colours are the ones the robots show. The dotted arrow is the waiting robot's next waypoint, held until the charger grants a session.",
     w: 2000, h: 2000, grid: 500,
-    zone: { name: "pharmacy", owner: "owner: hospital (W)", x: 1100, y: 900, w: 800, h: 1000 },
+    zone: { name: "charging zone", owner: "charger V · operator W", x: 1100, y: 900, w: 800, h: 1000, dock: { x: 1870, y: 1050 } },
     margin: 100,
     bots: [
       { x: 430,  y: 470,  state: "free", label: "free", note: "follows its tour", path: [[430, 470], [760, 330], [930, 640]] },
       { x: 420,  y: 1080, state: "free", label: "free", note: "tour stays outside" },
-      { x: 870,  y: 1350, state: "wait", label: "waiting", note: "EDHOC + ELA", held: [[870, 1350], [1300, 1480]], left: true },
-      { x: 1500, y: 1250, state: "ok",   label: "inside", note: "lease 22 s left", lease: 22 / 30 },
-      { x: 880,  y: 1780, state: "no",   label: "refused", note: "not on the ACL, backs off", path: [[880, 1780], [640, 1860]], pathClass: "no" }
+      { x: 870,  y: 1350, state: "wait", label: "waiting", note: "LAKE + ELA", held: [[870, 1350], [1300, 1480]], left: true },
+      { x: 1500, y: 1250, state: "ok",   label: "charging", note: "session 22 s left", lease: 22 / 30 },
+      { x: 880,  y: 1780, state: "no",   label: "refused", note: "no contract, backs off", path: [[880, 1780], [640, 1860]], pathClass: "no" }
     ],
-    intruder: { x: 1640, y: 1620, label: "intrusion", note: "no lease: alarm" }
+    intruder: { x: 1640, y: 1620, label: "intrusion", note: "no session: unbilled" }
   },
 
   framings: {
-    intro: "Three ways to tell the story, all buildable with 5 robots. They differ in who decides and what the audience learns.",
+    intro: "Three stages of one story, all buildable with 5 robots. They differ in who decides whether a robot may charge. Built in this order: F1, then F2, with F3 as the closing beats.",
     items: [
       {
-        key: "F1", title: "Badge at the door", sub: "Geo's idea as stated", st: "var(--s-Inactive)",
-        p: "The gate authenticates the robot with plain EDHOC and checks its own allow list. Any secured area: a lab, a server room.",
-        pro: ["Smallest step from today: phase 3 handshake, unchanged", "Good day-1 milestone and fallback"],
-        con: ["Authorization is the gate's own list: nothing a password could not show", "No third party, so ELA has no role"]
+        key: "F1", title: "Badge at the charger", sub: "stage 1 · plain LAKE", st: "var(--s-Inactive)",
+        p: "The charger authenticates the robot with plain LAKE and checks its own allow list. The session record carries the authenticated robot identity, so per-robot billing already works.",
+        pro: ["Smallest step from today: the phase 3 handshake, unchanged", "Already answers which robot is charging", "Day-1 milestone and fallback"],
+        con: ["The charger owns the list: a new robot means editing every charger", "No third party, so ELA has no role yet"]
       },
       {
-        key: "F2", title: "The pharmacy belongs to someone else", sub: "ELA, recommended", st: "var(--accent)", pick: true,
-        p: "Hospital delivery robots come from a vendor; the pharmacy is controlled by the hospital's pharmacy service. The robot (U) asks the zone gate (V); the gate asks the zone owner's enrollment server (W), which decides from a per-zone ACL and returns a voucher. The robot learns the owner vouched for this gate.",
-        pro: ["Exactly the draft-ietf-lake-authz story; Geo co-authors it", "Phase 6 of the current plan already targets ELA", "lakers ships ELA (no_std) and lakers-python exposes U, V, W", "Per-zone answers are visible: same robot, yes for one zone, no for another"],
-        con: ["One extra P-256 ECDH on the robot (estimate ~100 ms)", "message_1 grows (estimate 75 to 90 B, fits a 255 B mari packet)", "W must run as its own process to be honest"]
+        key: "F2", title: "The operator decides who may charge", sub: "stage 2 · ELA", st: "var(--accent)", pick: true, pickLabel: "Target story",
+        p: "Robots of a fleet hold a charging contract with an operator. The robot (U) asks the charger (V); the charger asks the operator's enrollment server (W), which checks the contract and returns a voucher. The robot learns the operator vouched for this charger; the charger learns this robot is covered by a contract it can bill.",
+        pro: ["Exactly the draft-ietf-lake-authz story; Geo co-authors it", "Phase 6 of the current plan already targets ELA", "lakers ships ELA (no_std) and lakers-python exposes U, V, W", "Revoking a contract in W takes effect at every charger"],
+        con: ["One extra P-256 ECDH on the robot (estimate ~100 ms)", "message_1 grows (estimate 75 to 90 B, fits a 255 B mari packet)", "One more service to run: W is its own process"]
       },
       {
-        key: "F3", title: "Cold room with a timer", sub: "lease and revocation", st: "var(--s-Bootloader)",
-        p: "A robot may stay in cold storage 30 s at most. The lease rides inside message_4; it expires and the robot leaves or renews. The owner revokes a robot reported lost: it is evicted, LED red.",
-        pro: ["Strong visual beats: countdown, eviction", "Shows the session has a lifetime, not just a start"],
+        key: "F3", title: "A session with an end", sub: "closing beats", st: "var(--s-Bootloader)",
+        p: "A charging session lasts 30 s in the demo. Its length rides inside message_4; when it ends the robot leaves or starts a new session. The operator revokes a contract (the fleet stopped paying, a robot reported lost): the charger evicts the robot, LED red.",
+        pro: ["Strong visual beats: countdown, eviction", "Shows a billed session has an end, not just a start"],
         con: ["On its own it is lifecycle, not an authorization story", "Needs an authenticated evict message after the handshake"]
       }
     ],
-    rec: "Recommendation: F2, with F3's lease and eviction as the closing beats. F1 is what runs at the end of day 1 and stays as the fallback."
+    rec: "Decided order: F1 runs at the end of day 1 and stays as the fallback; F2 is the target story; F3's session end and contract revocation close the demo.",
+    analogy: "Real-world analogy: EV charging with Plug & Charge (ISO 15118), where the car authenticates to the charger and billing follows the car's identity. It is an analogy for the story only; the protocols and credentials are different."
   },
 
   fsm: {
-    caption: "<b>Figure 2. Robot zone states.</b> One state machine on the robot. The handshake starts only on the FREE to WAITING edge, never while moving inside the field. LEAVING drives back out through the point it entered, LED red when evicted and yellow when the lease ran out.",
+    caption: "<b>Figure 2. Robot zone states.</b> One state machine on the robot. The handshake starts only on the FREE to WAITING edge, never while moving inside the field. LEAVING drives back out through the point it entered, LED red when evicted and yellow when the session ended.",
     nodes: [
-      { id: "free",    x: 110, y: 120, label: "FREE",    st: "free", sub: "LED blue" },
-      { id: "wait",    x: 400, y: 120, label: "WAITING", st: "wait", sub: "LED yellow, braked" },
-      { id: "inside",  x: 690, y: 120, label: "INSIDE",  st: "ok",   sub: "LED green, lease" },
-      { id: "refused", x: 400, y: 300, label: "REFUSED", st: "no",   sub: "LED red, 3 s" },
-      { id: "leaving", x: 690, y: 300, label: "LEAVING", st: "no",   sub: "LED red or yellow" }
+      { id: "free",    x: 110, y: 120, label: "FREE",     st: "free", sub: "LED blue" },
+      { id: "wait",    x: 400, y: 120, label: "WAITING",  st: "wait", sub: "LED yellow, braked" },
+      { id: "inside",  x: 690, y: 120, label: "CHARGING", st: "ok",   sub: "LED green, session" },
+      { id: "refused", x: 400, y: 300, label: "REFUSED",  st: "no",   sub: "LED red, 3 s" },
+      { id: "leaving", x: 690, y: 300, label: "LEAVING",  st: "no",   sub: "LED red or yellow" }
     ],
     edges: [
-      { d: "M178 120 H330", lx: 254, ly: 90, t: "next segment enters", t2: "zone + margin, no lease" },
-      { d: "M470 120 H620", lx: 545, ly: 90, t: "message_4 OK", t2: "+ lease in EAD_4" },
-      { d: "M400 146 V274", lx: 412, ly: 205, t: "error, no voucher,", t2: "or 4 resends lost", anchor: "start" },
+      { d: "M178 120 H330", lx: 254, ly: 90, t: "next segment enters", t2: "zone + margin, no session" },
+      { d: "M470 120 H620", lx: 545, ly: 90, t: "message_4 OK", t2: "+ session in EAD_4" },
+      { d: "M400 146 V274", lx: 412, ly: 205, t: "not allowed, no voucher,", t2: "or 4 resends lost", anchor: "start" },
       { d: "M330 300 H140 V150", lx: 235, ly: 272, t: "drop zone waypoints,", t2: "back off 200 mm" },
-      { d: "M690 146 V274", lx: 702, ly: 205, t: "lease ends or", t2: "authenticated evict", anchor: "start" },
+      { d: "M690 146 V274", lx: 702, ly: 205, t: "session ends or", t2: "contract revoked (evict)", anchor: "start" },
       { d: "M690 328 V380 H60 V150", lx: 400, ly: 370, t: "outside zone + margin", t2: "" },
-      { d: "M730 92 C 740 40, 820 60, 762 112", lx: 784, ly: 40, t: "renew before expiry", t2: "(new handshake)", anchor: "start" }
+      { d: "M730 92 C 740 40, 820 60, 762 112", lx: 784, ly: 40, t: "renew before the end", t2: "(new handshake)", anchor: "start" }
     ]
   },
 
   seq: {
-    caption: "<b>Figure 3. Message sequence for one entry.</b> The trigger is on the robot: its next waypoint segment crosses the zone and it holds no lease. V and W run on the deploy server, as separate processes; the robot reaches V over mari, gateway and MQTT as today. Sizes marked est. are estimates, not measured.",
+    caption: "<b>Figure 3. Message sequence for one charging session, stage 2 (ELA).</b> The trigger is on the robot: its next waypoint segment crosses the zone and it holds no session. V and W run on the deploy server as separate processes; the robot reaches V over mari, gateway and MQTT as today. In stage 1 (plain LAKE) the voucher exchange and EAD_1 / EAD_2 drop out and V checks its own allow list from zones.toml; the rest is the same. Sizes marked est. are estimates, not measured.",
     actors: [
       { name: "Mission script", sub: "waypoint tours" },
       { name: "Robot", sub: "U · Initiator" },
-      { name: "Zone gate", sub: "V · Responder" },
-      { name: "Zone owner", sub: "W · enrollment" }
+      { name: "Charger", sub: "V · Responder" },
+      { name: "Charging operator", sub: "W · enrollment" }
     ],
     steps: [
-      { k: "msg", from: 0, to: 1, t: "waypoints", s: "LH2_WAYPOINTS, crosses the zone" },
+      { k: "msg", from: 0, to: 1, t: "waypoints", s: "LH2_WAYPOINTS, ends at the charger" },
       { k: "note", at: 1, t: "TRIGGER: next segment enters zone", s: "brake at the margin · LED yellow", trigger: true },
       { k: "msg", from: 1, to: 2, t: "message_1 + EAD_1", s: "LOC_W + ID_U encrypted for W (est. 75 to 90 B)", up: true },
       { k: "msg", from: 2, to: 3, t: "Voucher Request", s: "server side, not on the radio" },
-      { k: "note", at: 3, t: "ACL[pharmacy] contains ID_U?", s: "the owner decides, per zone" },
-      { k: "msg", from: 3, to: 2, t: "Voucher Response", s: "or a refusal: V sends an EDHOC error" },
+      { k: "note", at: 3, t: "ID_U holds a charging contract?", s: "the operator decides, not the charger" },
+      { k: "msg", from: 3, to: 2, t: "Voucher Response", s: "or a refusal: V sends a LAKE error" },
       { k: "msg", from: 2, to: 1, t: "message_2 + EAD_2 (voucher)", s: "robot checks W vouched for this V" },
       { k: "msg", from: 1, to: 2, t: "message_3", s: "robot proves its per-device key", up: true },
-      { k: "msg", from: 2, to: 1, t: "message_4 + EAD_4 (lease)", s: "zone id + 30 s, encrypted inside message_4" },
-      { k: "note", at: 1, t: "LED green · release brake", s: "resume waypoints into the zone", ok: true },
-      { k: "note", at: 2, t: "W revokes ID_U, or lease ends", s: "lease end needs no message" },
-      { k: "msg", from: 2, to: 1, t: "evict", s: "MAC with an EDHOC exporter key", evict: true },
+      { k: "msg", from: 2, to: 1, t: "message_4 + EAD_4 (session)", s: "charger id + 30 s, encrypted inside message_4" },
+      { k: "note", at: 2, t: "session opened, billed to ID_U", s: "the charger knows which robot charges" },
+      { k: "note", at: 1, t: "LED green · release brake", s: "drive in and charge", ok: true },
+      { k: "note", at: 2, t: "contract revoked, or session ends", s: "session end needs no message" },
+      { k: "msg", from: 2, to: 1, t: "evict", s: "MAC with a LAKE exporter key", evict: true },
       { k: "note", at: 1, t: "LED red · drive out the way it came", s: "then FREE again", no: true }
     ]
   },
 
   enforcement: {
-    caption: "<b>Figure 4. Who enforces the zone.</b> The hybrid lets each party do only what it can honestly do: the robot can stop, the gate and owner can decide, and the server can check a position the sandbox cannot forge.",
+    caption: "<b>Figure 4. Who enforces the zone.</b> The hybrid lets each party do only what it can honestly do: the robot can stop, the charger and operator can decide, and the server can check a position the sandbox cannot forge.",
     options: [
       {
         key: "(a)", title: "Robot self-enforces", st: "var(--s-Inactive)",
-        p: "The robot knows the zone rectangle, sees its own position, stops at the margin, handshakes, enters on success.",
+        p: "The robot knows the charging zone rectangle, sees its own position, stops at the margin, runs LAKE, enters on success.",
         pro: ["Stops even if a controller sends it straight in", "Gives the visible moment: stop at the line, yellow, then green"],
         con: ["Cooperative only: a modified image ignores it", "Keys and zone live in the non-secure app"]
       },
@@ -469,28 +476,29 @@ const DATA = {
         con: ["The controller would only be restraining itself: anyone on the broker can send waypoints", "No stop at the line unless the controller stages it", "pydotbot's controller is not ours; it would need a proxy"]
       },
       {
-        key: "(c)", title: "Hybrid", st: "var(--s-Running)", pick: true,
-        p: "Robot does (a). V and W decide and issue a lease inside the authenticated message_4. The server reads each robot's secure-side position (swarmit STATUS, 1 Hz) and raises an intrusion for any robot inside without a lease.",
+        key: "(c)", title: "Hybrid", st: "var(--s-Running)", pick: true, pickLabel: "Decided",
+        p: "Robot does (a). V (and W, in stage 2) decide and open a session inside the authenticated message_4. The server reads each robot's secure-side position (swarmit STATUS, 1 Hz) and raises an intrusion for any robot inside without a session: an unbilled robot at the charger.",
         pro: ["Prevention where the robot cooperates, detection where it does not", "The intrusion check uses a position written by secure code: the app can freeze it, not forge it", "No change to pydotbot or swarmit"],
-        con: ["Three places to build: robot, gate, monitor", "Detection is 1 Hz, so an intruder shows ~1 s late"]
+        con: ["Three places to build: robot, charger, monitor", "Detection is 1 Hz, so an intruder shows ~1 s late"]
       }
     ],
     proves: {
-      title: "What EDHOC proves here",
+      title: "What LAKE proves here",
       items: [
-        "The robot holds the private key of its per-device credential (message_3), bound to its radio address by the server.",
-        "The gate holds its key: the robot will not accept a lease or an evict from a fake gate (message_2, message_4).",
-        "Fresh session keys on both sides; message_4 confirms them, so the lease is authenticated and confidential.",
-        "With ELA: the zone owner W authorized this robot for this gate, and the robot learns that W vouched for V. The decision belongs to the owner, not to the robot vendor or the gate operator."
+        "The robot holds the private key of its per-device credential (message_3), bound to its radio address by the server. So the charger knows which robot is charging, and the session record can be billed to it.",
+        "The charger holds its key: the robot will not accept a session or an evict from a fake charger (message_2, message_4).",
+        "Fresh session keys on both sides; message_4 confirms them, so the session grant is authenticated and confidential.",
+        "With ELA: the charging operator W authorized this robot for this charger, and the robot learns that W vouched for V. The contract decision belongs to the operator, not to the robot vendor or the charger."
       ]
     },
     limits: {
       title: "What it does not prove, and what an attacker can do",
       items: [
         "Where the robot is. Position is a separate sensor. The sandbox cannot forge the STATUS position, but can freeze it by not forwarding SPIM4; LH2 itself can be spoofed physically (out of scope).",
-        "That the robot obeys. A modified image drives in anyway; the monitor detects it, nothing stops it. Say detection, not prevention.",
-        "Strong identity. Demo keys come from the device id and a shared demo secret, and sit in non-secure RAM: anyone who can flash an image can impersonate. Production needs per-device keys in the secure world.",
-        "Jamming or a dead gate keeps robots waiting at the line: the zone fails closed, which is the safe direction."
+        "That the robot obeys. A modified image drives in anyway; the monitor flags an unbilled robot, nothing stops it. Say detection, not prevention.",
+        "Strong identity. Demo keys come from the device id and a shared demo secret, and sit in non-secure RAM: anyone who can flash an image can impersonate a robot and charge on its contract. Production needs per-device keys in the secure world.",
+        "Jamming or a dead charger keeps robots waiting at the line: the zone fails closed, which is the safe direction for billing.",
+        "Real energy. The demo has no charging hardware: charging means a robot parked in the zone with a session open."
       ]
     }
   },
@@ -515,7 +523,7 @@ const DATA = {
       q: "Does the host know the positions too?", verdict: "Yes, 1 Hz", vc: "var(--s-Running)",
       a: "<b>Yes, and from a source the app cannot forge.</b> The network core sends a swarmit STATUS frame every second carrying <code>current_position</code>, whatever the app does. That variable lives in <code>.shared_data</code> at 0x20006000, inside the 32 KiB of secure RAM; only secure code writes it. swarmit's controller already parses it.",
       bullets: [
-        "Good for the intrusion monitor (enforcement option c).",
+        "Good for the intrusion monitor (enforcement option c): a robot inside with no session is an unbilled robot.",
         "Too slow and coarse for steering; motion uses the on-robot fix."
       ],
       refs: [
@@ -530,7 +538,7 @@ const DATA = {
       bullets: [
         "lakers-initiator has no motor code today: this is the largest build item.",
         "Waypoint mode has no dead-man timeout (only raw and velocity modes do), so a robot keeps driving a batch when the host goes quiet: one more reason for the on-robot geofence.",
-        "Options: link the Rust zone + EDHOC logic as a static library into the C <code>dotbot</code> app (reuses a tested follower; needs the SES/Docker build), or write a small Rust go-to-point controller (one toolchain; tuning risk)."
+        "Decided: build the Rust zone + LAKE logic as a static library and link it into the C <code>dotbot</code> app (reuses a tested follower; needs the SES/Docker build). A small pure-Rust go-to-point controller stays only as the fallback (one toolchain, tuning risk)."
       ],
       refs: [
         "swarmit 0.12.0 device/bootloader/Source/main.c:169, :179-186, :201-202, :237-253",
@@ -540,21 +548,23 @@ const DATA = {
       ]
     },
     {
-      q: "What is an area in a site pack, and can it be a restricted zone?", verdict: "Partly", vc: "var(--s-Programming)",
-      a: "<b>An axis-aligned rectangle, nothing more.</b> <code>[areas.&lt;name&gt;]</code> with <code>x, y, w, h</code> in mm in the site frame (zero at the anchor, x right, y down), plus an optional <code>role</code> limited to <code>field</code>, <code>staging</code> or <code>corner</code>. The schema is strict, so <code>role = \"restricted\"</code>, extra keys or polygons are rejected by pydotbot 0.34. A plain named area with no role is valid, and the console draws every area as a named outline, role-less ones in a free palette colour.",
+      q: "Where does the charging zone live?", verdict: "dotbot-lake", vc: "var(--s-Running)",
+      a: "<b>In one <code>zones.toml</code> inside dotbot-lake.</b> A site pack area could hold the rectangle (<code>[areas.&lt;name&gt;]</code>, x, y, w, h in mm, role limited to field, staging or corner), but the schema is strict, so the policy could not sit next to it. Decided: the charging zone rectangle and its policy go in dotbot-lake, in the same mm site frame as the c405-arena pack. The pydotbot console will not draw it, since it only draws site pack areas; the dotbot-lake map mode draws it instead (Figure 6).",
+      pre: "# zones.toml: mm, c405-arena site frame (zero at the anchor, x right, y down)\nfield = { x = 0, y = 0, w = 2000, h = 2000 }\n\n[zones.charger]\nrect = { x = 1100, y = 900, w = 800, h = 1000 }\nmargin_mm = 100\nsession_s = 30\n# stage 1, plain LAKE: the charger's own allow list (8-byte device ids, hex)\nallow = []\n# stage 2, ELA: the operator's enrollment server decides\noperator_w = \"http://127.0.0.1:8090\"",
       bullets: [
-        "So: zone geometry as a plain area (<code>[areas.pharmacy]</code>), drawn by the console for free.",
-        "Policy (owner, ACL, lease) stays in dotbot-lake, in a <code>zones.toml</code> that names the area.",
-        "A rectangle is enough for the demo; a polygon would need a pydotbot change."
+        "One source: the charger (V) reads zones.toml at start and publishes the zone on a retained <code>zones</code> topic; the robot's constants are generated from the same file.",
+        "A rectangle is enough for the demo; the frame must stay the c405-arena one (zero at the anchor, x right, y down).",
+        "Optional, later: pydotbot looks for packs in <code>sites/</code> beside the project's dotbot.toml and in the per-user <code>.dotbot/sites</code> folder (<code>dotbot site add</code> copies one there), and its <code>site</code> setting can name a pack folder by its path. A small pack generated from zones.toml would let the console draw the zone too."
       ],
       refs: [
-        "dotbot-workspace sites/c405-arena/site.toml:5-6, :13-36",
         "pydotbot 0.34.0 dotbot/area.py:22, :33-58; dotbot/config.py:104-107, :158-168, :207-224",
-        "pydotbot 0.34.0 dotbot/console-web/src/areaColor.ts:15-31; MapView.tsx:128, :327-352"
+        "pydotbot 0.34.0 dotbot/console-web/src/areaColor.ts:15-31; MapView.tsx:128, :327-352",
+        "pydotbot 736613c dotbot/site_packs.py:6-10; dotbot/config.py:406-408, :437-438 (pack homes, site as a path)",
+        "dotbot-workspace sites/c405-arena/site.toml:1-2, :13-17 (frame and field)"
       ]
     },
     {
-      q: "Can EDHOC frames and DotBot motion share one image and one broker?", verdict: "Yes", vc: "var(--s-Running)",
+      q: "Can LAKE frames and DotBot motion share one image and one broker?", verdict: "Yes", vc: "var(--s-Running)",
       a: "<b>Yes.</b> Uplink: both ride <code>swarmit_send_raw_data</code> as DOTBOT_APP payloads; pydotbot's adapter drops any payload it cannot parse, so 0xED frames are ignored, and swarmit's controller only reads its own protocol. Downlink: the network core passes every payload whose first byte is not a swarmit control type to the app, so waypoints (type 0x08) and lake frames (0xED) both arrive.",
       bullets: ["Run one waypoint source at a time: either the mission script or the pydotbot console."],
       refs: [
@@ -564,9 +574,9 @@ const DATA = {
     },
     {
       q: "Is ELA available on both ends?", verdict: "Yes", vc: "var(--s-Running)",
-      a: "<b>Yes.</b> The pinned lakers has <code>lakers-ead-authz</code> (no_std) with the device (U), authenticator (V) and server (W) roles, including a server variant where the application decides from the decrypted ID_U. lakers-python 0.6.2 exposes AuthzDevice, AuthzAutenticator, AuthzEnrollmentServer and AuthzServerUserAcl. EAD_4 is supported on both sides, which is where the lease goes.",
+      a: "<b>Yes.</b> The pinned lakers has <code>lakers-ead-authz</code> (no_std) with the device (U), authenticator (V) and server (W) roles, including a server variant where the application decides from the decrypted ID_U. lakers-python 0.6.2 exposes AuthzDevice, AuthzAutenticator, AuthzEnrollmentServer and AuthzServerUserAcl. EAD_4 is supported on both sides, which is where the session length goes.",
       bullets: [
-        "The built-in ACL holds one-byte kids; the per-device kid is 8 bytes. Use the user-ACL variant and keep the per-zone ACL in W's own code.",
+        "The built-in ACL holds one-byte kids; the per-device kid is 8 bytes. Use the user-ACL variant and keep the contract list in W's own code, keyed by device id.",
         "mari packets are up to 255 B; the ELA message_1 estimate fits."
       ],
       refs: [
@@ -577,8 +587,8 @@ const DATA = {
     },
     {
       q: "Anything that breaks once robots are calibrated?", verdict: "Watch", vc: "var(--accent)",
-      a: "<b>Likely, in today's lakers-initiator.</b> Its vector table sends every IRQ except IPC to DefaultHandler. With a calibration present, the bootloader starts LH2 at app start and retargets SPIM4 (IRQ 10) to the app; the first sweep would land in DefaultHandler, which loops until WDT0 resets the robot. Today's robots probably carry no calibration. Unverified on hardware; step 1 adds the SPIM4 handler anyway.",
-      bullets: [],
+      a: "<b>Likely, in today's lakers-initiator.</b> Its vector table sends every IRQ except IPC to DefaultHandler. With a calibration present, the bootloader starts LH2 at app start and retargets SPIM4 (IRQ 10) to the app; the first sweep would land in DefaultHandler, which loops until WDT0 resets the robot. Today's robots probably carry no calibration. Unverified on hardware. <b>Step 1 fixes it first:</b> SPIM4 (IRQ 10) is forwarded to <code>swarmit_localization_handle_isr</code> before any robot is calibrated.",
+      bullets: ["Same rule once the logic moves into the C <code>dotbot</code> app: check that its vector table forwards SPIM4 before pushing a calibration."],
       refs: [
         "dotbot-lake lakers-initiator/src/rx.rs:28-44",
         "swarmit 0.12.0 device/bootloader/Source/localization.c:79-89, main.c:412, :418",
@@ -588,89 +598,92 @@ const DATA = {
   ],
 
   build: {
-    caption: "<b>Figure 5. Build plan, two lanes.</b> Rough effort in focused hours, laid out for two people (robot firmware; server and web). Milestones are demos on their own: if motion slips, the hand-carried checkpoint demo with ELA still runs.",
-    hours: 18, day: 8,
+    caption: "<b>Figure 5. Build plan, two lanes.</b> Rough effort in focused hours, laid out for two people (robot firmware; server and web). Milestones are demos on their own: if motion slips, the hand-carried checkpoint demo still runs, plain LAKE first, then ELA.",
+    hours: 20, day: 8,
     lanes: { robot: { label: "robot", color: "var(--area-0)" }, server: { label: "server", color: "var(--area-1)" }, web: { label: "web", color: "var(--area-2)" }, all: { label: "both", color: "var(--bar-soft)" } },
     milestones: [
-      { at: 5, t: "M1 checkpoint demo" },
-      { at: 11, t: "M2 moving robots" },
-      { at: 16, t: "M3 ELA + eviction" }
+      { at: 5, t: "M1 plain LAKE checkpoint" },
+      { at: 13, t: "M2 moving robots" },
+      { at: 18, t: "M3 ELA + session end" }
     ],
     steps: [
-      { n: 1, lane: "robot", start: 0, h: 2, title: "Position on the robot",
-        p: "Bind <code>get_fix</code> and <code>handle_isr</code> in swarmit-nsc; add the SPIM4 handler (IRQ 10) to the vector table; log <code>pos x y seq</code> once a second.",
-        done: "a robot pushed by hand logs positions that match the console map." },
-      { n: 2, lane: "robot", start: 2, h: 3, title: "Checkpoint firmware",
-        p: "Zone rectangle + margin as constants generated from zones.toml; the zone state machine (Figure 2) driven by position alone; handshake on entering the margin; LED states; <code>zone ...</code> log lines.",
-        done: "carrying a robot in turns it yellow then green; a robot off the list turns red." },
-      { n: 3, lane: "server", start: 0, h: 3, title: "Gate V on the server",
-        p: "The responder becomes the gate: zones.toml (area name, ACL, lease seconds); lease in EAD_4; zone events; retained <code>zones</code> topic. Extend test_offline.",
-        done: "offline tests cover grant, refusal and lease contents." },
+      { n: 1, lane: "robot", start: 0, h: 2, title: "Fix SPIM4 IRQ, then position",
+        p: "First the latent bug: forward SPIM4 (IRQ 10) to <code>swarmit_localization_handle_isr</code> before any robot is calibrated, or the first LH2 sweep lands in DefaultHandler and WDT0 resets the robot. Then bind <code>get_fix</code> and <code>handle_isr</code> in swarmit-nsc and log <code>pos x y seq</code> once a second.",
+        done: "a calibrated robot keeps running, and pushed by hand logs positions that match the console map." },
+      { n: 2, lane: "robot", start: 2, h: 3, title: "Checkpoint firmware, plain LAKE",
+        p: "Zone rectangle + margin as constants generated from dotbot-lake's zones.toml; the zone state machine (Figure 2) driven by position alone; plain LAKE handshake on entering the margin; LED states; <code>zone ...</code> log lines.",
+        done: "carrying a robot in turns it yellow then green; a robot off the allow list turns red." },
+      { n: 3, lane: "server", start: 0, h: 3, title: "Charger V on the server",
+        p: "The responder becomes the charger: reads zones.toml (rectangle, allow list, session seconds); session length in EAD_4; one session record per robot (device id, start, end) as the billing log; zone events; retained <code>zones</code> topic. Extend test_offline.",
+        done: "offline tests cover grant, refusal, session contents and the billing record." },
       { n: 4, lane: "web", start: 3, h: 4, title: "Intrusion monitor + map mode",
-        p: "Parse swarmit STATUS frames (1 Hz, secure-side position); raise <code>zone_intrusion</code>; map mode draws the zone and robot states (Figure 6). Coordinate with the frontend work in main.",
-        done: "a robot carried in by hand with the app stopped shows as an intruder." },
-      { n: 5, lane: "robot", start: 5, h: 6, title: "Motion: follow waypoints, stop at the line",
-        p: "Build the zone + EDHOC logic as a Rust static library and link it into the C sandbox <code>dotbot</code> app; check each waypoint segment against zone + margin; brake before message_1. Fallback: small Rust go-to-point controller.",
-        done: "a robot sent through the zone stops at the margin, waits, enters on green." },
+        p: "Parse swarmit STATUS frames (1 Hz, secure-side position); raise <code>zone_intrusion</code>; map mode draws the field and the charging zone from the <code>zones</code> topic, robot states and sessions (Figure 6). Coordinate with the frontend work in main.",
+        done: "a robot carried in by hand with the app stopped shows as an unbilled intruder." },
+      { n: 5, lane: "robot", start: 5, h: 8, title: "Motion: Rust library in the C app",
+        p: "Build the zone + LAKE logic as a Rust <code>staticlib</code> and link it into the C sandbox <code>dotbot</code> app with the SES/Docker build; check each waypoint segment against zone + margin; brake before message_1. Time-boxed to one day. Fallback only: a small pure-Rust go-to-point controller.",
+        done: "a robot sent to the charger stops at the margin, waits, enters on green." },
       { n: 6, lane: "server", start: 7, h: 2, title: "Mission script",
-        p: "Random waypoint tours for 5 robots over MQTT using pydotbot's LH2_WAYPOINTS payload; about one tour in three crosses the zone.",
+        p: "Random waypoint tours for 5 robots over MQTT using pydotbot's LH2_WAYPOINTS payload; about one tour in three ends at the charger.",
         done: "5 robots touring for 10 minutes without a collision pile-up." },
-      { n: 7, lane: "server", start: 9, h: 3, title: "ELA: V and W",
-        p: "V uses AuthzAutenticator; W is its own process with AuthzServerUserAcl and a per-zone ACL keyed by device id; voucher request over local HTTP.",
-        done: "lakers-python U → V → W offline round trip, both yes and no." },
-      { n: 8, lane: "robot", start: 11, h: 3, title: "ELA: U on the robot",
-        p: "lakers-ead-authz device in the initiator: EAD_1 in message_1, voucher check on message_2; measure the new sizes and robot time.",
+      { n: 7, lane: "server", start: 9, h: 4, title: "ELA: V and W, two processes",
+        p: "V uses AuthzAutenticator; W is a separate process with its own key, AuthzServerUserAcl and a contract list keyed by device id; voucher request over local HTTP; W added to the server start script.",
+        done: "lakers-python U → V → W offline round trip, both yes and no, with W in its own process." },
+      { n: 8, lane: "robot", start: 13, h: 3, title: "ELA: U on the robot",
+        p: "lakers-ead-authz device inside the static library: EAD_1 in message_1, voucher check on message_2; measure the new sizes and robot time.",
         done: "robot log shows voucher OK, sizes and time recorded for the slides." },
-      { n: 9, lane: "robot", start: 14, h: 2, title: "Lease end, revoke, evict",
-        p: "Robot-side lease timer; evict frame MACed with an EDHOC exporter key; W revocation triggers V's evict; LEAVING drives out the way it came.",
-        done: "revoking one robot in W turns it red and it leaves within ~2 s." },
-      { n: 10, lane: "all", start: 16, h: 2, title: "Rehearsal with 5 robots",
-        p: "Full run on the C405 field; time from stop to green per robot; check the downlink budget; record a backup video.",
+      { n: 9, lane: "robot", start: 16, h: 2, title: "Session end, revoke, evict",
+        p: "Robot-side session timer; evict frame MACed with a LAKE exporter key; revoking a contract in W triggers V's evict; LEAVING drives out the way it came.",
+        done: "revoking one robot's contract in W turns it red and it leaves within ~2 s." },
+      { n: 10, lane: "all", start: 18, h: 2, title: "Rehearsal with 5 robots",
+        p: "Full run on the C405 field; time from stop to green per robot; check the downlink budget and the billing log; record a backup video.",
         done: "three clean runs in a row." }
     ]
   },
 
   risks: [
-    { lv: "High", c: "var(--accent)", t: "Motion integration slips", m: "The C app + Rust library + SES/Docker build is the unknown. Time-box step 5 to half a day; the hand-carried checkpoint demo (steps 1 to 4, 7, 8) is a full demo without it." },
+    { lv: "High", c: "var(--accent)", t: "Motion integration slips", m: "Rust staticlib + C app + SES/Docker build is the unknown: two toolchains, one link. Time-box step 5 to one day; the fallback is the pure-Rust go-to-point controller, and the hand-carried checkpoint demo (steps 1 to 4, 7, 8) is a full demo without motion." },
     { lv: "High", c: "var(--accent)", t: "Lighthouse at the venue", m: "No fix, no zone. Bring two base stations and mounts, use the spin calibration (calibrate-lh2 collect --spin), push it, rehearse first at C405." },
     { lv: "Med", c: "var(--s-Programming)", t: "Position jitter at the line", m: "Trigger on the 100 mm margin, require 3 consecutive fresh fixes (get_fix sequence), and use the same margin on the way out (hysteresis)." },
-    { lv: "Med", c: "var(--s-Programming)", t: "Main loop blocked during crypto", m: "Each EDHOC step takes 100 to 300 ms of CPU. Brake before message_1; the robot is stationary while it waits anyway. Keep keep_alive under 1 s (WDT0)." },
-    { lv: "Med", c: "var(--s-Programming)", t: "Demo-grade identity and cooperative enforcement", m: "Say it on the slide: keys from a shared demo secret in non-secure RAM; the robot obeys by choice; the monitor detects, it does not prevent." },
+    { lv: "Med", c: "var(--s-Programming)", t: "Main loop blocked during crypto", m: "Each LAKE step takes 100 to 300 ms of CPU. Brake before message_1; the robot is stationary while it waits anyway. Keep keep_alive under 1 s (WDT0)." },
+    { lv: "Med", c: "var(--s-Programming)", t: "Demo-grade identity and cooperative enforcement", m: "Say it on the slide: keys from a shared demo secret in non-secure RAM; the robot obeys by choice; the monitor detects, it does not prevent; nothing physically charges." },
     { lv: "Low", c: "var(--s-Inactive)", t: "Message sizes with ELA", m: "Estimated 75 to 90 B for message_1, under the 255 B mari packet. Measure in step 8." },
     { lv: "Low", c: "var(--s-Inactive)", t: "Downlink budget", m: "About 45 downlink messages per second for the swarm. 5 robots × 2 handshake downlinks plus waypoint batches is well inside." },
+    { lv: "Low", c: "var(--s-Inactive)", t: "Zone not on the pydotbot console", m: "Expected: the zone lives in dotbot-lake, not in a site pack. Show the dotbot-lake map mode on stage; a site pack generated from zones.toml is an optional later step." },
     { lv: "Low", c: "var(--s-Inactive)", t: "Shared web and event schema", m: "The frontend is being built in main by other work. Agree on the zone events and on mm vs m (events.py says metres, the site frame is mm) before step 4; do not edit main from this branch." }
   ],
 
   web: {
-    caption: "<b>Figure 6. The live page in map mode.</b> The zone and the field come from the site pack areas; robot dots take the LED colour of their state; a ring counts the lease down; intruders pulse. The event log reads like the sequence in Figure 3.",
+    caption: "<b>Figure 6. The live page in map mode.</b> The field and the charging zone come from dotbot-lake's zones.toml, through the charger's retained zones topic; robot dots take the LED colour of their state; a ring counts the session down; unbilled intruders pulse. The event log reads like the sequence in Figure 3.",
     log: [
-      ["12:04:07", "35DD..5B", "zone_wait", "pharmacy, stopped at (870, 1350)"],
+      ["12:04:07", "35DD..5B", "zone_wait", "charger, stopped at (870, 1350)"],
       ["12:04:07", "35DD..5B", "m1", "message_1 + EAD_1, 82 B est."],
-      ["12:04:08", "W", "voucher", "ACL pharmacy: yes"],
-      ["12:04:09", "35DD..5B", "zone_ok", "lease 30 s, key 8be685e2"],
-      ["12:04:11", "A1F0..2C", "zone_fail", "not on ACL pharmacy"],
-      ["12:04:12", "7C3E..90", "zone_intrusion", "inside, no lease"]
+      ["12:04:08", "W", "voucher", "contract 35DD..5B: yes"],
+      ["12:04:09", "35DD..5B", "zone_ok", "session 30 s, billed to 35DD..5B"],
+      ["12:04:11", "A1F0..2C", "zone_fail", "no charging contract"],
+      ["12:04:12", "7C3E..90", "zone_intrusion", "inside, no session: unbilled"]
     ],
     schema: [
       ["zone_wait", "dev, zone, x, y", "robot stopped at the margin, handshake starting"],
-      ["zone_ok", "dev, zone, lease_s, key", "lease granted (gate side, and the robot log line)"],
-      ["zone_fail", "dev, zone, reason", "not_on_acl, no_voucher, timeout"],
-      ["zone_exit", "dev, zone, why", "lease_end, evicted, done"],
-      ["zone_intrusion", "dev, zone, x, y", "secure-side position inside, no lease"],
+      ["zone_ok", "dev, zone, session_s, key", "session granted and opened; dev is the billing identity"],
+      ["zone_fail", "dev, zone, reason", "not_allowed, no_contract, timeout"],
+      ["zone_exit", "dev, zone, why", "session_end, revoked, done; closes the billing record"],
+      ["zone_intrusion", "dev, zone, x, y", "secure-side position inside, no session"],
       ["pos", "dev, x, y", "every swarmit STATUS (1 Hz), mm in the site frame"],
-      ["zones (retained topic)", "name, x, y, w, h, owner, lease_s", "published by the gate at start, so the page needs no config"]
+      ["zones (retained topic)", "name, x, y, w, h, session_s", "published by the charger from zones.toml at start, so the page needs no config"]
     ],
-    schemaNote: "New ev values and keys for host/events.py (its ALLOWED set has to grow: zone, lease_s, why). Positions in integer mm, matching the site frame."
+    schemaNote: "New ev values and keys for host/events.py (its ALLOWED set has to grow: zone, session_s, why). Positions in integer mm, matching the site frame."
   },
 
   questions: [
-    { q: "Motion: which path for step 5?", opts: "(1) Rust zone + EDHOC as a static library in the C dotbot sandbox app; (2) a small pure-Rust go-to-point controller; (3) no motion, hand-carried robots.", rec: "<b>Recommend (1)</b>: the waypoint follower, encoders and advertisement are already tested. (2) keeps one toolchain but tuning eats the day. (3) is the fallback, not the plan." },
-    { q: "Where does the zone live?", opts: "(1) Geometry as a plain area in the site pack, policy in dotbot-lake's zones.toml; (2) everything in zones.toml.", rec: "<b>Recommend (1)</b>: the pydotbot console draws it with no code. It touches dotbot-workspace sites/, so that edit is yours to approve." },
-    { q: "Who plays W?", opts: "(1) A separate process on the deploy server with its own key; (2) a function inside the gate.", rec: "<b>Recommend (1)</b>: the third-party story only holds if W is visibly separate. It costs one more service in the server start script." },
-    { q: "Plain EDHOC or ELA first?", opts: "(1) Plain EDHOC gate on day 1, ELA on day 2; (2) ELA from the start.", rec: "<b>Recommend (1)</b>: day 1 then ends with a working demo, and ELA is a contained change to message_1 and message_2." }
+    { q: "Scenario", a: "A charging station zone. A robot authenticates to the charger before it may enter and charge, so the station knows which robot is charging and bills per robot.", why: "With ELA, the charging operator's enrollment server W authorizes robots (for example those of a fleet with a charging contract) and the charger is V. Session end and contract revocation are the closing beats." },
+    { q: "Motion for step 5", a: "Link the Rust zone + LAKE logic as a static library into the C dotbot sandbox app.", why: "The waypoint follower, encoders and advertisement are already tested. A small pure-Rust go-to-point controller is kept only as the fallback; hand-carried robots stay as the no-motion demo." },
+    { q: "Where the zone lives", a: "Everything in dotbot-lake: the charging zone rectangle (mm, site frame) and its policy in one zones.toml.", why: "The pydotbot console will not draw it, because it only draws site pack areas; the dotbot-lake map mode does. Optional later: a pack generated from zones.toml, which pydotbot can load from its per-user packs folder or by path." },
+    { q: "Who plays W", a: "A separate process on the deploy server, with its own key.", why: "The third-party story only holds if W is visibly separate. It costs one more service in the server start script (step 7)." },
+    { q: "Order", a: "Plain LAKE first, then ELA.", why: "Day 1 ends with a working demo, and ELA is a contained change to message_1 and message_2." },
+    { q: "Naming", a: "<b>LAKE</b> <small>EDHOC</small>: LAKE first, EDHOC second.", why: "The protocol is being renamed from EDHOC to LAKE at the IETF. Running text says LAKE (EDHOC, RFC 9528) on first use, then LAKE; code names (lakers, message_1) stay as they are." }
   ],
 
-  footer: "Plan for the dotbot-lake restricted-zone demo, drafted 15 Nov 2026 on branch zones. Refs point at swarmit 0.12.0, pydotbot 0.34.0, lakers cac9ef7 and the DotBot-firmware / DotBot-libs heads named in each ref. Effort figures are rough estimates. DotBot drawing simplified from the PyDotBot console-web (Inria, BSD-3-Clause)."
+  footer: "Plan for the dotbot-lake charging-zone demo, drafted 15 Nov 2026 on branch zones and revised the same day with Geo's decisions. Refs point at swarmit 0.12.0, pydotbot 0.34.0 (736613c for site pack homes), lakers cac9ef7 and the DotBot-firmware / DotBot-libs heads named in each ref. Effort figures are rough estimates. DotBot drawing simplified from the PyDotBot console-web (Inria, BSD-3-Clause)."
 };
 
 /* ---------- helpers ---------- */
@@ -707,13 +720,13 @@ function renderHeader() {
     </div>
     <p class="goal">${m.goal}</p>
     <p style="color:var(--muted);font-size:14px">${esc(m.note)}</p>
-    <div class="tags">${m.tags.map(([k, v]) => `<span class="tag">${esc(k)} <b>${esc(v)}</b></span>`).join("")}</div>
+    <div class="tags">${m.tags.map(([k, v]) => `<span class="tag">${esc(k)} <b>${v}</b></span>`).join("")}</div>
     <div class="legend">${st}</div>`;
 }
 
 /* ---------- decisions ---------- */
 function renderDecisions() {
-  document.getElementById("decisions-sec").innerHTML = head("In one screen", "Decisions") +
+  document.getElementById("decisions-sec").innerHTML = head("In one screen", "Summary") +
     `<div class="decisions">${DATA.decisions.map(d => `<div class="decision"><span class="k">${esc(d.k)}</span><span class="v">${esc(d.v)}</span><span class="d">${esc(d.d)}</span></div>`).join("")}</div>`;
 }
 
@@ -737,6 +750,13 @@ function arena(ox, oy, s, opts = {}) {
   // margin band and zone
   g += `<rect x="${X(z.x - M)}" y="${Y(z.y - M)}" width="${(z.w + 2 * M) * s}" height="${(z.h + 2 * M) * s}" rx="3" style="fill:var(--margin-wash);stroke:var(--led-wait);stroke-width:1;stroke-dasharray:4 4"/>`;
   g += `<rect x="${X(z.x)}" y="${Y(z.y)}" width="${z.w * s}" height="${z.h * s}" rx="2" style="fill:var(--zone-wash);stroke:var(--zone);stroke-width:2"/>`;
+  // charger on the zone wall
+  if (z.dock) {
+    const k = big ? 1 : 0.6, dx = X(z.dock.x), dy = Y(z.dock.y);
+    g += `<rect x="${dx - 9 * k}" y="${dy - 16 * k}" width="${18 * k}" height="${32 * k}" rx="${3 * k}" style="fill:var(--surface);stroke:var(--zone);stroke-width:1.5"/>`;
+    g += `<path d="M${dx + 2 * k} ${dy - 11 * k} L${dx - 5 * k} ${dy + 2 * k} H${dx} L${dx - 2 * k} ${dy + 11 * k} L${dx + 5 * k} ${dy - 2 * k} H${dx} Z" style="fill:var(--accent)"/>`;
+    if (big) g += T(dx - 14, dy + 4, "charger V", "t-small halo", "end");
+  }
   g += T(X(z.x) + 8, Y(z.y) + (big ? 20 : 14), z.name, big ? "t-acc" : "t-small", "start", big ? "" : ' style="fill:var(--accent-text);font-weight:600"');
   if (big) {
     g += T(X(z.x) + 8, Y(z.y) + 36, z.owner, "t-small");
@@ -780,7 +800,7 @@ function arena(ox, oy, s, opts = {}) {
 
 function renderArena() {
   const s = 0.3, ox = 70, oy = 40;
-  let svg = `<svg viewBox="0 0 960 700" style="min-width:760px" role="img" aria-label="Arena map with a restricted pharmacy zone and robots in four states">`;
+  let svg = `<svg viewBox="0 0 960 700" style="min-width:760px" role="img" aria-label="Arena map with a charging zone and robots in four states">`;
   svg += arena(ox, oy, s);
   // legend column
   const lx = 720;
@@ -794,7 +814,7 @@ function renderArena() {
   svg += `<circle cx="${lx + 18}" cy="${y2}" r="12" style="fill:none;stroke:var(--accent);stroke-width:2;stroke-dasharray:3 3"/><circle cx="${lx + 18}" cy="${y2}" r="5" style="fill:var(--accent)"/>`;
   svg += T(lx + 46, y2 - 2, "Intrusion", "t-strong") + T(lx + 46, y2 + 14, "server-side, from STATUS", "t-small");
   const y3 = y2 + 52;
-  svg += `<rect x="${lx + 4}" y="${y3 - 10}" width="28" height="20" rx="2" style="fill:var(--zone-wash);stroke:var(--zone);stroke-width:2"/>` + T(lx + 46, y3 - 2, "Restricted zone", "t-strong") + T(lx + 46, y3 + 14, "a plain [areas.pharmacy]", "t-small");
+  svg += `<rect x="${lx + 4}" y="${y3 - 10}" width="28" height="20" rx="2" style="fill:var(--zone-wash);stroke:var(--zone);stroke-width:2"/>` + T(lx + 46, y3 - 2, "Charging zone", "t-strong") + T(lx + 46, y3 + 14, "zones.toml [zones.charger]", "t-small");
   const y4 = y3 + 46;
   svg += `<rect x="${lx + 4}" y="${y4 - 10}" width="28" height="20" rx="2" style="fill:var(--margin-wash);stroke:var(--led-wait);stroke-dasharray:4 4"/>` + T(lx + 46, y4 - 2, "Margin", "t-strong") + T(lx + 46, y4 + 14, "where robots stop and ask", "t-small");
   svg += `</svg>`;
@@ -804,7 +824,7 @@ function renderArena() {
 /* ---------- framings ---------- */
 function cardHtml(c) {
   return `<article class="card${c.pick ? " pick" : ""}" style="--st:${c.st}">
-    <div class="card-top"><span class="kicker">${esc(c.key)} · ${esc(c.sub || "")}</span>${c.pick ? chip("Recommended", c.st) : ""}</div>
+    <div class="card-top"><span class="kicker">${esc(c.key)} · ${esc(c.sub || "")}</span>${c.pick ? chip(c.pickLabel || "Recommended", c.st) : ""}</div>
     <h3>${esc(c.title)}</h3>
     <p>${esc(c.p)}</p>
     <div class="lbl">For</div><ul class="pro">${c.pro.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
@@ -813,9 +833,9 @@ function cardHtml(c) {
 }
 function renderFramings() {
   const f = DATA.framings;
-  document.getElementById("framings-sec").innerHTML = head("Scenario", "Three framings, one pick") +
+  document.getElementById("framings-sec").innerHTML = head("Scenario", "Three stages, built in order") +
     `<p class="lede">${esc(f.intro)}</p><div class="cards">${f.items.map(cardHtml).join("")}</div>` +
-    `<div class="callout"><p><b>${esc(f.rec)}</b></p></div>`;
+    `<div class="callout"><p><b>${esc(f.rec)}</b></p><p>${esc(f.analogy)}</p></div>`;
 }
 
 /* ---------- Figure 2: state machine ---------- */
@@ -842,7 +862,7 @@ function renderFsm() {
 function renderSeq() {
   const S = DATA.seq, xs = [90, 330, 600, 850], top = 92, row = 50;
   const H = top + S.steps.length * row + 30;
-  let s = `<svg viewBox="0 0 940 ${H}" style="min-width:760px" role="img" aria-label="Message sequence between mission script, robot, zone gate and zone owner">`;
+  let s = `<svg viewBox="0 0 940 ${H}" style="min-width:760px" role="img" aria-label="Message sequence between mission script, robot, charger and charging operator">`;
   // server group around V and W
   s += `<rect x="${xs[2] - 112}" y="6" width="${940 - 6 - (xs[2] - 112)}" height="${H - 12}" rx="10" class="group"/>` + T(930, H - 16, "deploy server", "t-group", "end");
   S.actors.forEach((a, i) => {
@@ -893,6 +913,7 @@ function renderFindings() {
       <div style="display:grid;gap:8px;min-width:0">
         <div class="q"><span class="verdict" style="border-color:${f.vc};color:${f.vc}">${esc(f.verdict)}</span>${esc(f.q)}</div>
         <div class="a">${f.a}</div>
+        ${f.pre ? `<pre class="toml">${esc(f.pre)}</pre>` : ""}
         ${f.bullets.length ? `<ul>${f.bullets.map(b => `<li>${b}</li>`).join("")}</ul>` : ""}
         <div class="refs">${f.refs.map(r => `<span>${esc(r)}</span>`).join("")}</div>
       </div></article>`).join("")}</div>`;
@@ -968,8 +989,8 @@ function renderWeb() {
   // right panel: zone card
   const px = 440;
   s += `<rect x="${px}" y="84" width="500" height="92" rx="8" class="node"/>`;
-  s += T(px + 16, 110, "pharmacy", "t-acc") + T(px + 96, 110, "owner W · lease 30 s · 1 inside · 1 waiting", "t-small");
-  const robots = [["35DD..5B", "ok", "inside, 22 s"], ["9B10..E4", "wait", "handshake"], ["A1F0..2C", "no", "refused"], ["7C3E..90", "no", "intrusion"]];
+  s += T(px + 16, 110, "charger", "t-acc") + T(px + 86, 110, "operator W · session 30 s · 1 charging · 1 waiting", "t-small");
+  const robots = [["35DD..5B", "ok", "charging, 22 s"], ["9B10..E4", "wait", "handshake"], ["A1F0..2C", "no", "refused"], ["7C3E..90", "no", "intrusion"]];
   robots.forEach((r, i) => {
     const cx = px + 26 + i * 122, st = DATA.states[r[1]];
     s += `<circle cx="${cx}" cy="142" r="7" style="fill:${st.led}"${st.blink ? ' class="led-blink"' : ""}/>`;
@@ -991,8 +1012,8 @@ function renderWeb() {
 
 /* ---------- questions ---------- */
 function renderQuestions() {
-  document.getElementById("questions-sec").innerHTML = head("For Geo", "Open choices") +
-    `<div class="questions">${DATA.questions.map(q => `<div class="question"><div class="qq">${esc(q.q)}</div><div>${esc(q.opts)}</div><div class="rec">${q.rec}</div></div>`).join("")}</div>`;
+  document.getElementById("questions-sec").innerHTML = head("Settled by Geo, 15 Nov", "Decisions") +
+    `<div class="questions">${DATA.questions.map(q => `<div class="question"><div class="qq">${esc(q.q)}</div><div><b>Decided:</b> ${q.a}</div><div class="rec">${esc(q.why)}</div></div>`).join("")}</div>`;
 }
 
 renderHeader(); renderDecisions(); renderArena(); renderFramings(); renderFsm(); renderSeq(); renderEnforcement();
