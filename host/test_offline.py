@@ -26,11 +26,9 @@ from edhoc_frame import (  # noqa: E402
     BROADCAST,
     KIND_TRIGGER,
     Triggers,
-    CRED_I,
     CRED_R,
     ERR_MESSAGE_3,
     HEADER_LEN,
-    I,
     KIND_ERROR,
     KIND_M1,
     KIND_M2,
@@ -193,15 +191,21 @@ def test_identity_must_match_source_address():
     assert key == results[0].key_id and results[0].identity["bind"] == "off"
 
 
-def test_legacy_credential_only_with_flag():
-    robot = lambda: Robot(session=6, cred_i=CRED_I, i=I)  # noqa: E731
-    host, results, _ = _host()
-    key, reply = _run(host, ROBOT, robot())
+# The shared RFC 9529-style test CRED_I (kid 0x2B) of pre-identity images: no longer accepted.
+SHARED_CRED_I = bytes.fromhex(
+    "A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001"
+    "215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258"
+    "206E5DE611388A4B8A8211334AC7D37ECB52A387D257E6DB3C2A93DF21FF3AFFC8"
+)
+SHARED_I = bytes.fromhex("fb13adeb6518cee5f88417660841142e830a81fe334380a953406a1305e8706b")
+
+
+def test_shared_test_credential_is_rejected():
+    events = []
+    host, results, _ = _host(on_event=events.append)
+    key, reply = _run(host, ROBOT, Robot(session=6, cred_i=SHARED_CRED_I, i=SHARED_I))
     assert key is None and decode(reply) == (KIND_ERROR, 6, bytes([ERR_MESSAGE_3]))
-    host, results, _ = _host(legacy_cred=True)
-    key, _ = _run(host, ROBOT, robot())
-    assert key == results[0].key_id and results[0].sizes[2] == 19
-    assert results[0].identity == {"bind": "legacy"}
+    assert not results and events[-1]["bind"] == "unknown"
 
 
 def test_foreign_frames_are_ignored():
@@ -211,31 +215,43 @@ def test_foreign_frames_are_ignored():
     assert host.handle(ROBOT, b"\x10\x05Hello") is None
 
 
-def test_events_carry_no_secrets():
-    from events import clean, parse_robot_log
-
+def _handshake_events(publish_secrets: bool):
+    """Events of one handshake with a resent message_1, and the robot's secrets (hex)."""
     events = []
-    host = ResponderSessions(log=lambda _m: None, on_event=events.append)
+    host = ResponderSessions(log=lambda _m: None, on_event=events.append, publish_secrets=publish_secrets)
     robot = Robot(session=0x21)
     f1 = robot.message_1()
     m2 = host.handle(ROBOT, f1)
     host.handle(ROBOT, f1)  # a resent message_1
-    robot.finish(host.handle(ROBOT, robot.message_3(m2)))
+    f3 = robot.message_3(m2)
+    robot.finish(host.handle(ROBOT, f3))
+    secrets = {
+        "prk_out": bytes(robot.prk_out).hex(),
+        "oscore_secret": bytes(robot.initiator.edhoc_exporter(0, [], 16)).hex(),
+        "oscore_salt": bytes(robot.initiator.edhoc_exporter(1, [], 8)).hex(),
+    }
+    return events, secrets, (f1, m2, f3)
+
+
+def test_events_carry_no_secrets():
+    from events import clean, parse_robot_log
+
+    events, secrets, (f1, m2, f3) = _handshake_events(publish_secrets=False)
     assert [e["ev"] for e in events] == ["m1", "m2", "resend", "m3", "m4", "ok"]
     ok = events[-1]
     assert ok["dev"] == f"{ROBOT:016X}" and ok["s"] == "21" and ok["resent_m1"] == 1
     assert ok["sizes"] == [37, 45, 28, 9] and len(ok["key"]) == 8
     assert (ok["kid"], ok["pk"], ok["bind"]) == (f"{ROBOT:016X}", identity.fingerprint(ROBOT), "ok")
-    secrets = {bytes(robot.prk_out).hex()}
-    sec = robot.initiator.edhoc_exporter(0, [], 16)
-    salt = robot.initiator.edhoc_exporter(1, [], 8)
-    secrets |= {bytes(sec).hex(), bytes(salt).hex()}
     for e in events:
         assert clean(e) == e, e  # nothing outside the allowed keys
-        text = repr(e).lower()
-        assert not any(x in text for x in secrets), e
+        text = repr(clean(e, secrets=True)).lower()
+        assert not any(x in text for x in secrets.values()), e
     assert "secret" not in clean({"ev": "ok", "secret": "00"})
     assert "key" not in clean({"ev": "ok", "key": "00" * 16})  # only a 4-byte fingerprint
+    # A forged secret is dropped too, unless the publisher allows secrets.
+    forged = {"ev": "ok", **secrets}
+    assert not set(secrets) & set(clean(forged))
+    assert clean(forged, secrets=True) == forged
 
     line = "hs 6 s=03: OK m1=37 m2=45 m3=19 m4=9 tx=1/1 t=1490ms cpu=402ms key=e89ddb1e"
     e = parse_robot_log(ROBOT, line)
@@ -246,6 +262,74 @@ def test_events_carry_no_secrets():
     e = parse_robot_log(ROBOT, "hs 8 s=05: FAIL no m2 after 4 sends")
     assert e["ev"] == "robot_fail" and e["reason"] == "no m2 after 4 sends"
     assert parse_robot_log(ROBOT, "lakers-initiator: EDHOC initiator") is None
+
+
+def test_events_carry_frames():
+    from events import clean
+
+    events, _secrets, (f1, m2, f3) = _handshake_events(publish_secrets=False)
+    by = {e["ev"]: e for e in events}
+    assert (by["m1"]["dir"], by["m1"]["frame"]) == ("up", f1.hex())
+    assert (by["m2"]["dir"], by["m2"]["frame"]) == ("down", m2.hex())
+    assert (by["m3"]["dir"], by["m3"]["frame"]) == ("up", f3.hex())
+    assert by["m4"]["dir"] == "down" and decode(bytes.fromhex(by["m4"]["frame"]))[:2] == (KIND_M4, 0x21)
+    assert (by["resend"]["frame"], by["resend"]["reply"]) == (f1.hex(), m2.hex())
+    # frame sizes: header + message_1..4 as on hardware
+    sizes = [len(bytes.fromhex(by[k]["frame"])) - HEADER_LEN for k in ("m1", "m2", "m3", "m4")]
+    assert sizes == [37, 45, 28, 9]
+    # message_1 = METHOD, SUITES_I, G_X (bstr 32), C_I
+    m1 = bytes.fromhex(by["m1"]["frame"])[HEADER_LEN:]
+    assert m1[2:4] == b"\x58\x20" and len(m1) == 4 + 32 + 1
+    # message_2 = one bstr G_Y_CIPHERTEXT_2, G_Y the first 32 bytes
+    assert bytes.fromhex(by["m2"]["frame"])[HEADER_LEN:][:2] == bytes([0x58, 43])
+    # bad frames are dropped
+    assert "frame" not in clean({"ev": "m1", "frame": "zz"})
+    assert "frame" not in clean({"ev": "m1", "frame": "00" * 235})
+    assert "dir" not in clean({"ev": "m1", "dir": "sideways"})
+
+
+def test_secrets_only_with_the_flag():
+    from events import EventPublisher, Sequences, clean
+
+    events, secrets, _ = _handshake_events(publish_secrets=True)
+    ok = events[-1]
+    assert {k: ok[k] for k in secrets} == secrets  # the host's equal the robot's
+    assert clean(ok, secrets=True) == ok
+    assert not set(secrets) & set(clean(ok))  # flag off at the publisher: gone again
+    # The publisher applies its own flag (no broker: publish() through a stub client).
+    sent = []
+
+    class Stub:
+        def publish(self, topic, payload, qos=0, retain=False):
+            sent.append((topic, payload, retain))
+
+    for flag in (False, True):
+        sent.clear()
+        pub = EventPublisher.__new__(EventPublisher)
+        pub.client, pub.base, pub.secrets, pub.sequences = Stub(), "dotbot-lake/a001", flag, Sequences()
+        for e in events:
+            pub.publish(e)
+        text = " ".join(p for _t, p, _r in sent)
+        assert all((v in text) == flag for v in secrets.values()), flag
+        # the whole sequence is retained per robot once the handshake is final
+        seq = [p for t, p, r in sent if t == f"dotbot-lake/a001/seq/{ROBOT:016X}" and r]
+        assert seq and '"ev":"m1"' in seq[-1] and '"ev":"ok"' in seq[-1]
+
+
+def test_sequences():
+    from events import Sequences
+
+    seqs = Sequences()
+    dev = f"{ROBOT:016X}"
+    assert seqs.add({"dev": dev, "ev": "trigger", "nonce": "07"}) is None
+    assert seqs.add({"dev": dev, "ev": "robot_id", "kid": dev}) is None
+    assert seqs.add({"dev": dev, "s": "A1", "ev": "m1"}) is None
+    done = seqs.add({"dev": dev, "s": "A1", "ev": "ok"})
+    assert done["s"] == "A1" and [e["ev"] for e in done["events"]] == ["trigger", "m1", "ok"]
+    # a robot_ok later extends it; another session starts over
+    assert [e["ev"] for e in seqs.add({"dev": dev, "s": "A1", "ev": "robot_ok"})["events"]][-1] == "robot_ok"
+    seqs.add({"dev": dev, "s": "A2", "ev": "m1"})
+    assert [e["ev"] for e in seqs.by_dev[dev]["events"]] == ["m1"]
 
 
 class Clock:
@@ -263,7 +347,10 @@ def test_trigger_one_robot_and_rate_limit():
     assert len(frames) == 1 and frames[0][0] == ROBOT
     kind, nonce, payload = decode(frames[0][1])
     assert kind == KIND_TRIGGER and payload == b"" and len(frames[0][1]) == 3
-    assert events == [{"dev": f"{ROBOT:016X}", "ev": "trigger", "nonce": f"{nonce:02X}", "all": False}]
+    assert events == [{
+        "dev": f"{ROBOT:016X}", "ev": "trigger", "nonce": f"{nonce:02X}", "all": False,
+        "dir": "down", "frame": frames[0][1].hex(),
+    }]
     # the same robot again within 2 s: dropped; another robot: fine
     assert tr.command({"cmd": "handshake", "target": f"{ROBOT:016X}"}, [])[0] == []
     frames, _, _ = tr.command({"cmd": "handshake", "target": f"{OTHER:016X}"}, [])

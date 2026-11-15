@@ -101,16 +101,14 @@ def resolve_cred_i(
     src: int,
     id_cred_i: bytes,
     *,
-    legacy_cred: bytes | None = None,
     bind: bool = True,
 ) -> bytes:
     """CRED_I for a message_3 from radio address `src` carrying `id_cred_i`.
 
     - kid of 8 bytes: the device identity of that device id. With `bind`
       (the default) the device id must equal `src`, or IdentityError.
-    - `legacy_cred` (the shared test credential), when given: accepted when
-      ID_CRED_I is exactly its kid reference. Not bound to the address.
-    - anything else: IdentityError.
+    - anything else (for example the shared 1-byte-kid test credential of
+      pre-identity images): IdentityError.
     """
     k = kid_from_id_cred(id_cred_i)
     if k is not None and len(k) == 8:
@@ -118,13 +116,6 @@ def resolve_cred_i(
         if bind and claimed != src:
             raise IdentityError(f"kid {claimed:016X} does not match source address {src:016X}")
         return ccs(claimed)
-    if legacy_cred is not None:
-        import lakers
-
-        try:
-            return bytes(lakers.credential_check_or_fetch(bytes(id_cred_i), legacy_cred))
-        except Exception:  # pylint: disable=broad-except
-            pass
     raise IdentityError(f"unknown ID_CRED_I {bytes(id_cred_i).hex()}")
 
 
@@ -133,12 +124,11 @@ def describe(src: int, id_cred_i: bytes, *, bind: bool = True) -> dict:
 
     A device identity gives `kid` (16 hex digits), `pk` (fingerprint) and
     `bind`: "ok" (kid == src), "mismatch", or "off" (binding disabled). Any
-    other ID_CRED_I gives only bind="legacy" (the shared test credential, or
-    an unknown one that resolve_cred_i rejects).
+    other ID_CRED_I gives only bind="unknown" (resolve_cred_i rejects it).
     """
     k = kid_from_id_cred(id_cred_i)
     if k is None or len(k) != 8:
-        return {"bind": "legacy"}
+        return {"bind": "unknown"}
     claimed = int.from_bytes(k, "big")
     if claimed == src:
         state = "ok"

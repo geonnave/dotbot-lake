@@ -15,8 +15,10 @@ robot that sent it.
                                                    # for the web view (events.py)
                                                    # and take its Run commands
     python host/responder.py --auto 10             # trigger every robot each 10 s
-    python host/responder.py --legacy-cred         # also accept robots still on
-                                                   # the shared test CRED_I
+    python host/responder.py --publish --publish-secrets
+                                                   # also publish PRK_out and the
+                                                   # OSCORE master secret and salt
+                                                   # (demo keys only, see README)
 
 The robots run a handshake only when triggered: a Run command from the live
 page (dotbot-lake/<swarm>/cmd, with --publish) or --auto. It does not touch
@@ -206,18 +208,19 @@ def main():
     parser.add_argument(
         "--publish",
         action="store_true",
-        help="publish live events (no secrets) to dotbot-lake/<swarm_id>/... on the broker",
+        help="publish live events (frames, sizes, timings; no secrets) to dotbot-lake/<swarm_id>/... on the broker",
+    )
+    parser.add_argument(
+        "--publish-secrets",
+        action="store_true",
+        help="with --publish: also publish PRK_out and the OSCORE master secret and salt. Demo keys only: "
+        "turn it off before any real key is used",
     )
     parser.add_argument(
         "--auto",
         type=float,
         metavar="SECONDS",
         help="trigger a handshake on every known robot this often (without the live page's Run buttons)",
-    )
-    parser.add_argument(
-        "--legacy-cred",
-        action="store_true",
-        help="also accept the shared test CRED_I (pre-identity lakers-initiator), not address-bound",
     )
     parser.add_argument(
         "--no-bind",
@@ -230,6 +233,8 @@ def main():
     conn, swarm_id, user, password = resolve_connection(args.conn, args.swarm_id)
     cfg = mari_config(conn, swarm_id)
 
+    if args.publish_secrets and not args.publish:
+        sys.exit("--publish-secrets needs --publish")
     publisher = None
     if args.publish:
         if cfg["adapter"] != "cloud":
@@ -245,6 +250,7 @@ def main():
             swarm_id,
             insecure=insecure_requested(),
             on_command=lambda cmd: on_command(cmd),
+            secrets=args.publish_secrets,
         )
 
     lock = threading.Lock()
@@ -252,8 +258,8 @@ def main():
         log=lambda m: print(m, flush=True),
         on_result=lambda r: print_result(r, secrets=args.verbose),
         on_event=publisher.publish if publisher else None,
-        legacy_cred=args.legacy_cred,
         bind=not args.no_bind,
+        publish_secrets=args.publish_secrets,
     )
     send = None
     known: dict[int, float] = {}  # robot address -> time.monotonic() last heard or listed

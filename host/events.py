@@ -8,6 +8,9 @@ Topics, on the same broker the responder uses (`<swarm>` = swarm_id, or "any"):
     dotbot-lake/<swarm>/last/<dev>  the same, per robot, retained (a new page shows every robot's result)
     dotbot-lake/<swarm>/responder   {"online": true|false, ...}, retained; the
                                     broker publishes the offline one as the will
+    dotbot-lake/<swarm>/seq/<dev>   {"v", "dev", "s", "events": [...]}, retained: every event
+                                    of the robot's last handshake (trigger to result), so a
+                                    page opened later can draw its sequence
     dotbot-lake/<swarm>/robots      {"robots": {"<dev>": {kid, pk, derive_ms}}, "t"},
                                     retained: the robots the host knows of (joined
                                     or recently heard), idle ones included
@@ -35,10 +38,20 @@ Event fields (`ev` says which ones are present):
     derive_ms            robot_id (the robot's boot line: kid, pk, identity derive time)
     kid, pk, bind        ok / fail at message_3: the robot's identity (host/identity.py):
                          kid (16 hex digits), pk (4-byte public key fingerprint),
-                         bind = ok (kid == address) | mismatch | off | legacy
+                         bind = ok (kid == address) | mismatch | off | unknown
+    dir, frame           m1..m4, trigger, fail (when a frame went out or came in): the
+                         whole frame in hex, header [0xED, kind, session] included, and
+                         its direction, up (robot to host) or down (host to robot)
+    reply                resend: the cached reply frame sent again (hex, direction down)
+    prk_out, oscore_secret, oscore_salt
+                         ok, ONLY with secrets=True (responder.py --publish-secrets):
+                         the derived PRK_out, OSCORE master secret and salt, in hex
 
-`clean()` keeps only these keys, so nothing else (and never PRK_out, the OSCORE
-master secret or the salt) can leave the host.
+`clean()` keeps only these keys. The three secrets pass only when the publisher
+is created with secrets=True. That is acceptable for this demo only: every key in
+the handshake is public demo material (the RFC 9529-style test key of the
+responder, robot keys derived from DEMO_MASTER in identity.py). Turn it off
+before any real key is used (for example ELA with a real W).
 """
 
 from __future__ import annotations
@@ -58,12 +71,19 @@ ALLOWED = {
     "kid", "pk", "bind", "nonce", "all", "derive_ms",
 }
 FINAL = {"ok", "fail", "robot_ok", "robot_fail"}
+# Raw frames (public: they travel over the radio in clear) and their direction.
+FRAMES = {"frame": 2 * 234, "reply": 2 * 234}  # key -> max hex length (MAX_FRAME bytes)
+DIRS = {"up", "down"}
+# The derived secrets, hex length; only with clean(..., secrets=True).
+SECRETS = {"prk_out": 64, "oscore_secret": 32, "oscore_salt": 16}
 
 _HEX = re.compile(r"^[0-9a-f]{8}$")
+_HEXSTR = re.compile(r"^(?:[0-9a-f]{2})+$")
 
 
-def clean(event: dict) -> dict:
-    """The event with only allowed keys, a 4-byte key and a short reason."""
+def clean(event: dict, secrets: bool = False) -> dict:
+    """The event with only allowed keys, a 4-byte key and a short reason; frames
+    only as bounded hex, and the derived secrets only when `secrets` is True."""
     out = {k: v for k, v in event.items() if k in ALLOWED}
     if "key" in out and not _HEX.match(str(out["key"])):
         del out["key"]
@@ -71,7 +91,50 @@ def clean(event: dict) -> dict:
         del out["pk"]
     if "reason" in out:
         out["reason"] = str(out["reason"])[:80]
+    if event.get("dir") in DIRS:
+        out["dir"] = event["dir"]
+    for k, maxlen in FRAMES.items():
+        v = event.get(k)
+        if isinstance(v, str) and len(v) <= maxlen and _HEXSTR.match(v):
+            out[k] = v
+    if secrets:
+        for k, n in SECRETS.items():
+            v = event.get(k)
+            if isinstance(v, str) and len(v) == n and _HEXSTR.match(v):
+                out[k] = v
     return out
+
+
+class Sequences:
+    """Every event of each robot's current handshake, for dotbot-lake/<swarm>/seq/<dev>.
+
+    A trigger starts a new list; the first event with a session byte names it, and
+    an event of another session (a handshake without a trigger) starts over. Events
+    without a session (robot_id) are skipped."""
+
+    MAX = 40
+
+    def __init__(self):
+        self.by_dev: dict[str, dict] = {}
+
+    def add(self, event: dict) -> dict | None:
+        """Record a cleaned event; the robot's whole sequence when it is final, else None."""
+        dev = event.get("dev")
+        if dev is None:
+            return None
+        if event.get("ev") == "trigger":
+            self.by_dev[dev] = {"v": 1, "dev": dev, "s": None, "events": [event]}
+            return None
+        s = event.get("s")
+        if s is None:
+            return None
+        seq = self.by_dev.get(dev)
+        if seq is None or (seq["s"] is not None and seq["s"] != s):
+            seq = self.by_dev[dev] = {"v": 1, "dev": dev, "s": s, "events": []}
+        seq["s"] = s
+        if len(seq["events"]) < self.MAX:
+            seq["events"].append(event)
+        return seq if event.get("ev") in FINAL else None
 
 
 _ROBOT = [
@@ -122,10 +185,14 @@ def parse_robot_log(src: int, line: str) -> dict | None:
 class EventPublisher:
     """Publishes events with its own paho client (same broker and login as mari)."""
 
-    def __init__(self, host, port, use_tls, username, password, swarm_id, insecure=False, on_command=None):
+    def __init__(
+        self, host, port, use_tls, username, password, swarm_id, insecure=False, on_command=None, secrets=False
+    ):
         import paho.mqtt.client as mqtt
 
         self.on_command = on_command
+        self.secrets = secrets
+        self.sequences = Sequences()
         self.robots_payload = None
         self.base = f"{TOPIC_ROOT}/{(swarm_id or 'any').lower()}"
         self.client = mqtt.Client(
@@ -149,7 +216,7 @@ class EventPublisher:
         self.client.on_message = self._on_message
         self.client.connect_async(host, port, 30)
         self.client.loop_start()
-        print(f"publishing events on {self.base}/events")
+        print(f"publishing events on {self.base}/events" + (" (with the derived secrets)" if secrets else ""))
 
     def _on_connect(self, client, _userdata, _flags, reason_code, _props=None):
         if reason_code.is_failure:
@@ -178,9 +245,13 @@ class EventPublisher:
         self.client.publish(f"{self.base}/robots", payload, qos=1, retain=True)
 
     def publish(self, event: dict) -> None:
-        event = clean({"v": 1, "t": int(time.time() * 1000), **event})
+        event = clean({"v": 1, "t": int(time.time() * 1000), **event}, secrets=self.secrets)
         payload = json.dumps(event, separators=(",", ":"))
         self.client.publish(f"{self.base}/events", payload, qos=0)
+        seq = self.sequences.add(event)
+        if seq is not None:
+            body = json.dumps(seq, separators=(",", ":"))
+            self.client.publish(f"{self.base}/seq/{event['dev']}", body, qos=1, retain=True)
         if event.get("ev") in FINAL:
             self.client.publish(f"{self.base}/last", payload, qos=1, retain=True)
             if "dev" in event:

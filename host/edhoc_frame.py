@@ -18,9 +18,13 @@ repeated message_1 or message_3 gets the cached message_2 or message_4 again,
 so a lost downlink costs one robot timeout, not the handshake.
 
 `on_event`, when set, gets one small dict per step (message received or sent,
-resend, OK, failure) for the live web view (host/events.py). Events carry only
-the robot address, session, message sizes, timings and the 4-byte key
-fingerprint, never the PRK_out, the OSCORE master secret or the salt.
+resend, OK, failure) for the live web view (host/events.py). Each message event
+carries the whole frame it is about (`frame`, hex, header included) and its
+direction (`dir`: up = robot to host, down = host to robot), so the page can draw
+the handshake byte by byte. The derived secrets (PRK_out, OSCORE master secret
+and salt) are added to the `ok` event only with `publish_secrets=True`
+(responder.py --publish-secrets): acceptable for this demo only, because every
+key involved is public demo material (see README, "Live page").
 """
 
 from __future__ import annotations
@@ -53,16 +57,9 @@ ERR_ROBOT = {2: "robot rejected message_2", 4: "robot rejected message_4"}
 # Max mari payload: a 255-byte radio frame minus the 21-byte mari header.
 MAX_FRAME = 234
 
-# RFC 9528 / RFC 9529-style test credentials (lakers-selftest). Keys are
-# identified by reference (kid). lakers-initiator uses CRED_R and its own
-# per-device CRED_I (host/identity.py); the shared CRED_I below is accepted only
-# with ResponderSessions(legacy_cred=True), i.e. responder.py --legacy-cred.
-CRED_I = bytes.fromhex(
-    "A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001"
-    "215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258"
-    "206E5DE611388A4B8A8211334AC7D37ECB52A387D257E6DB3C2A93DF21FF3AFFC8"
-)
-I = bytes.fromhex("fb13adeb6518cee5f88417660841142e830a81fe334380a953406a1305e8706b")
+# The host's credential: the RFC 9529-style test CRED_R (as in lakers-selftest),
+# identified by reference (kid). Each robot authenticates with its own per-device
+# CRED_I (host/identity.py).
 CRED_R = bytes.fromhex(
     "A2026008A101A5010202410A2001215820BBC34960526EA4D32E940CAD2A234148DDC21791"
     "A12AFBCBAC93622046DD44F02258204519E257236B2A0CE2023F0931F1F386CA7AFDA64FCD"
@@ -75,20 +72,16 @@ def responder_credentials(
     src: int,
     id_cred_i: bytes | None = None,
     *,
-    legacy_cred: bool = False,
     bind: bool = True,
 ) -> tuple[bytes, bytes, bytes | None]:
     """(R, CRED_R, CRED_I): the host's key and credential, and the credential
     robot `src` authenticates with. CRED_I is resolved from the ID_CRED_I of its
     message_3 (host/identity.py): the per-device CCS of the kid, which must equal
-    `src` unless `bind` is False, or with `legacy_cred` also the shared test
-    CRED_I. None while `id_cred_i` is not known yet (message_1). Raises
+    `src` unless `bind` is False. None while `id_cred_i` is not known yet (message_1). Raises
     identity.IdentityError for an unacceptable ID_CRED_I."""
     cred_i = None
     if id_cred_i is not None:
-        cred_i = identity.resolve_cred_i(
-            src, id_cred_i, legacy_cred=CRED_I if legacy_cred else None, bind=bind
-        )
+        cred_i = identity.resolve_cred_i(src, id_cred_i, bind=bind)
     return R, CRED_R, cred_i
 
 
@@ -125,7 +118,7 @@ class Result:
     prk_out: bytes
     secret: bytes
     salt: bytes
-    # identity.describe(): kid, pk (key fingerprint), bind (ok, off, legacy).
+    # identity.describe(): kid, pk (key fingerprint), bind (ok, mismatch, off).
     identity: dict = field(default_factory=dict)
 
     @property
@@ -156,10 +149,10 @@ class ResponderSessions:
     credentials: Callable[..., tuple[bytes, bytes, bytes | None]] = responder_credentials
     clock: Callable[[], float] = time.monotonic
     sessions: dict[tuple[int, int], _Session] = field(default_factory=dict)
-    # Identity (host/identity.py): also accept the shared test CRED_I, and
-    # require the kid to equal the radio source address.
-    legacy_cred: bool = False
+    # Identity (host/identity.py): require the kid to equal the radio source address.
     bind: bool = True
+    # Add PRK_out and the OSCORE master secret and salt to the `ok` event (demo keys only).
+    publish_secrets: bool = False
 
     def _event(self, src: int, session: int, ev: str, **fields) -> None:
         if self.on_event is not None:
@@ -179,7 +172,7 @@ class ResponderSessions:
             code = payload[0] if payload else 0
             reason = ERR_ROBOT.get(code, f"robot error {code}")
             self.log(f"{tag}: {reason}")
-            self._event(src, session, "fail", reason=reason)
+            self._event(src, session, "fail", reason=reason, dir="up", frame=frame.hex())
             self.sessions.pop((src, session), None)
             return None
         self.log(f"{tag}: ignoring frame kind {kind}")
@@ -191,13 +184,17 @@ class ResponderSessions:
         if known is not None and known.message_1 == m1:
             known.dup_m1 += 1
             self.log(f"{tag}: message_1 again (#{known.dup_m1 + 1}), resending message_2")
-            self._event(src, session, "resend", msg=1, n=known.dup_m1 + 1, size=len(m1))
-            return encode(KIND_M2, session, known.message_2)
+            reply = encode(KIND_M2, session, known.message_2)
+            self._event(
+                src, session, "resend", msg=1, n=known.dup_m1 + 1, size=len(m1),
+                frame=encode(KIND_M1, session, m1).hex(), reply=reply.hex(),
+            )
+            return reply
         # Keep only the latest session per robot.
         for old in [k for k in self.sessions if k[0] == src]:
             del self.sessions[old]
         t_m1 = self.clock()
-        self._event(src, session, "m1", size=len(m1))
+        self._event(src, session, "m1", size=len(m1), dir="up", frame=encode(KIND_M1, session, m1).hex())
         c0 = time.perf_counter()
         try:
             r, cred_r, _cred_i = self.credentials(src)
@@ -206,13 +203,15 @@ class ResponderSessions:
             m2 = responder.prepare_message_2(lakers.CredentialTransfer.ByReference, None)
         except Exception as exc:  # lakers raises ValueError("EDHOCError::...")
             self.log(f"{tag}: message_1 rejected: {exc}")
-            self._event(src, session, "fail", reason="message_1 rejected", at=1)
-            return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_1]))
+            err = encode(KIND_ERROR, session, bytes([ERR_MESSAGE_1]))
+            self._event(src, session, "fail", reason="message_1 rejected", at=1, dir="down", frame=err.hex())
+            return err
         cpu = time.perf_counter() - c0
         self.sessions[key] = _Session(responder, bytes(m1), bytes(m2), t_m1, cpu)
         self.log(f"{tag}: message_1 ({len(m1)} B) -> message_2 ({len(m2)} B)")
-        self._event(src, session, "m2", size=len(m2), cpu_ms=round(cpu * 1000, 2))
-        return encode(KIND_M2, session, m2)
+        reply = encode(KIND_M2, session, m2)
+        self._event(src, session, "m2", size=len(m2), cpu_ms=round(cpu * 1000, 2), dir="down", frame=reply.hex())
+        return reply
 
     def _message_3(self, src: int, session: int, m3: bytes, tag: str) -> bytes | None:
         sess = self.sessions.get((src, session))
@@ -223,19 +222,23 @@ class ResponderSessions:
             if sess.message_3 == m3:
                 sess.dup_m3 += 1
                 self.log(f"{tag}: message_3 again (#{sess.dup_m3 + 1}), resending message_4")
-                self._event(src, session, "resend", msg=3, n=sess.dup_m3 + 1, size=len(m3))
-                return encode(KIND_M4, session, sess.message_4)
+                reply = encode(KIND_M4, session, sess.message_4)
+                self._event(
+                    src, session, "resend", msg=3, n=sess.dup_m3 + 1, size=len(m3),
+                    frame=encode(KIND_M3, session, m3).hex(), reply=reply.hex(),
+                )
+                return reply
             self.log(f"{tag}: a different message_3 after completion, ignored")
             return None
         t_m3 = self.clock()
-        self._event(src, session, "m3", size=len(m3))
+        self._event(src, session, "m3", size=len(m3), dir="up", frame=encode(KIND_M3, session, m3).hex())
         c0 = time.perf_counter()
         ident: dict = {}
         try:
             id_cred_i, _ead_3 = sess.responder.parse_message_3(m3)
             ident = identity.describe(src, id_cred_i, bind=self.bind)
             _r, _cred_r, valid_cred_i = self.credentials(
-                src, bytes(id_cred_i), legacy_cred=self.legacy_cred, bind=self.bind
+                src, bytes(id_cred_i), bind=self.bind
             )
             prk_out = sess.responder.verify_message_3(valid_cred_i)
             m4 = sess.responder.prepare_message_4()
@@ -243,9 +246,12 @@ class ResponderSessions:
             salt = sess.responder.edhoc_exporter(1, [], 8)
         except Exception as exc:
             self.log(f"{tag}: message_3 rejected: {exc}")
-            self._event(src, session, "fail", reason="message_3 rejected", at=3, **ident)
+            err = encode(KIND_ERROR, session, bytes([ERR_MESSAGE_3]))
+            self._event(
+                src, session, "fail", reason="message_3 rejected", at=3, dir="down", frame=err.hex(), **ident
+            )
             del self.sessions[(src, session)]
-            return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_3]))
+            return err
         sess.cpu += time.perf_counter() - c0
         sess.message_3 = bytes(m3)
         sess.message_4 = bytes(m4)
@@ -264,7 +270,15 @@ class ResponderSessions:
         )
         if self.on_result is not None:
             self.on_result(result)
-        self._event(src, session, "m4", size=len(m4))
+        reply = encode(KIND_M4, session, m4)
+        self._event(src, session, "m4", size=len(m4), dir="down", frame=reply.hex())
+        derived = {}
+        if self.publish_secrets:
+            derived = {
+                "prk_out": result.prk_out.hex(),
+                "oscore_secret": result.secret.hex(),
+                "oscore_salt": result.salt.hex(),
+            }
         self._event(
             src,
             session,
@@ -275,8 +289,9 @@ class ResponderSessions:
             resent_m1=result.dup_m1,
             key=result.key_id,
             **ident,
+            **derived,
         )
-        return encode(KIND_M4, session, m4)
+        return reply
 
 
 @dataclass
@@ -342,7 +357,8 @@ class Triggers:
         self.nonce = (self.nonce + 1) & 0xFF
         frame = encode(KIND_TRIGGER, self.nonce)
         events = [
-            {"dev": f"{d:016X}", "ev": "trigger", "nonce": f"{self.nonce:02X}", "all": everyone}
+            {"dev": f"{d:016X}", "ev": "trigger", "nonce": f"{self.nonce:02X}", "all": everyone,
+             "dir": "down", "frame": frame.hex()}
             for d in devs
         ]
         who = "all" if everyone else f"{devs[0]:016X}"

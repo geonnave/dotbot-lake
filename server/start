@@ -6,6 +6,10 @@
 #   SWARM_ID           mari network id (4 hex digits)
 #   DOTBOT_MQTT_USER / DOTBOT_MQTT_PASS   the lake-responder login
 #   RESPONDER_ARGS     optional extra flags, e.g. "-d 35DDE85B43ECA461"
+#   PUBLISH_SECRETS    1: also publish PRK_out and the OSCORE master secret and salt (--publish-secrets).
+#                      Demo keys only (README, "Live page"): remove it before any real key is used.
 here="$(dirname "$0")"
+secrets=""
+[ "${PUBLISH_SECRETS:-0}" = 1 ] && secrets="--publish-secrets"
 # shellcheck disable=SC2086
-exec "$here/../venv/bin/python" -u "$here/responder.py" --conn "$CONN" --swarm-id "$SWARM_ID" --publish ${RESPONDER_ARGS:-}
+exec "$here/../venv/bin/python" -u "$here/responder.py" --conn "$CONN" --swarm-id "$SWARM_ID" --publish $secrets ${RESPONDER_ARGS:-}
