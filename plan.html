@@ -1,0 +1,551 @@
+<title>DotBots in the LAKE</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one narrow reading column, figures run wider in scroll boxes; console look (PyDotBot console-web tokens). */
+:root {
+  --canvas: #f4f6fa;
+  --surface: #ffffff;
+  --elevated: #eef1f6;
+  --grid: #dbe1ea;
+  --text: #0f172a;
+  --muted: #5b6577;
+  --accent: #e4032e;
+  --accent-text: #c4001f;
+  --hairline: rgba(15, 23, 42, 0.08);
+  --tyre: #5a6270;
+  --bot-edge: rgba(0, 0, 0, 0.45);
+  --bot-white: rgba(255, 255, 255, 0.95);
+  --bot-dark: rgba(0, 0, 0, 0.7);
+  --bar: #334155;
+  --bar-soft: #94a3b8;
+
+  /* state colours, shared across themes (console semantics) */
+  --s-Running: #22c55e;
+  --s-Full: #22d3ee;
+  --s-Programming: #f59e0b;
+  --s-Bootloader: #38bdf8;
+  --s-Inactive: #6b7280;
+  --area-0: #8a93e8;
+  --area-1: #c98ab8;
+  --area-2: #a9b45a;
+  --area-3: #d3a06a;
+
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #14161b; --surface: #1e222b; --elevated: #2a2f3a; --grid: #3a404c;
+    --text: #e6e9ef; --muted: #9aa4b2; --accent: #e4032e; --accent-text: #ff5a73;
+    --hairline: rgba(255, 255, 255, 0.07); --tyre: #4a5160;
+    --bar: #cbd5e1; --bar-soft: #64748b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --canvas: #14161b; --surface: #1e222b; --elevated: #2a2f3a; --grid: #3a404c;
+  --text: #e6e9ef; --muted: #9aa4b2; --accent: #e4032e; --accent-text: #ff5a73;
+  --hairline: rgba(255, 255, 255, 0.07); --tyre: #4a5160;
+  --bar: #cbd5e1; --bar-soft: #64748b;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.55;
+  margin: 0;
+}
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid;
+  gap: 44px;
+}
+h1, h2, h3 { text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(30px, 5vw, 44px); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 20px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; }
+a { color: var(--accent-text); }
+.mono { font-family: var(--font-mono); }
+.eyebrow {
+  font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--muted);
+}
+section { display: grid; gap: 14px; min-width: 0; }
+.sec-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.sec-head .eyebrow { color: var(--accent-text); }
+
+/* header */
+header { display: grid; gap: 16px; }
+.title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.title-row svg { flex: none; }
+.goal { font-size: 17px; max-width: 68ch; }
+.goal b { font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag {
+  font-family: var(--font-mono); font-size: 12px; padding: 3px 9px;
+  border: 1px solid var(--grid); border-radius: 4px; background: var(--surface); color: var(--muted);
+}
+.tag b { color: var(--text); font-weight: 600; }
+
+/* numbers strip */
+.numbers {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden;
+}
+.num { background: var(--surface); padding: 16px 16px 14px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.num .v { font-family: var(--font-mono); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.num .v.long { font-size: 21px; }
+.num .v small { font-size: 14px; color: var(--muted); font-weight: 400; margin-left: 2px; }
+.num .k { font-size: 13px; color: var(--muted); line-height: 1.35; }
+
+/* figures */
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.fig-box {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
+  overflow-x: auto; padding: 18px;
+}
+.fig-box svg { display: block; width: 100%; height: auto; }
+figcaption { font-size: 13.5px; color: var(--muted); max-width: 80ch; }
+figcaption b { color: var(--text); font-weight: 600; }
+
+/* svg text classes */
+svg text { font-family: var(--font-ui); }
+.t-title { fill: var(--text); font-size: 14px; font-weight: 600; }
+.t-body { fill: var(--muted); font-size: 12px; }
+.t-strong { fill: var(--text); font-size: 12px; font-weight: 500; }
+.t-mono { fill: var(--text); font-family: var(--font-mono); font-size: 11.5px; }
+.t-mono-b { fill: var(--text); font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+.t-acc { fill: var(--accent-text); font-size: 12px; font-weight: 600; }
+.t-small { fill: var(--muted); font-size: 11px; }
+.t-group { fill: var(--muted); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.t-onbar { fill: #0f172a; font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
+.node { fill: var(--surface); stroke: var(--grid); stroke-width: 1.5; }
+.node-soft { fill: var(--elevated); stroke: none; }
+.group { fill: none; stroke: var(--grid); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.link { stroke: var(--text); stroke-width: 1.6; fill: none; }
+.link-radio { stroke: var(--text); stroke-width: 1.6; fill: none; stroke-dasharray: 6 5; }
+.lifeline { stroke: var(--grid); stroke-width: 2; stroke-dasharray: 4 5; }
+.gridline { stroke: var(--hairline); stroke-width: 1; }
+.axis { stroke: var(--muted); stroke-width: 1; }
+.arrowhead { fill: var(--text); }
+.byte { fill: var(--accent); }
+.byte-ext { fill: none; stroke: var(--accent); stroke-width: 1; }
+.byte-down { fill: var(--s-Bootloader); }
+.led-blink { animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .led-blink { animation: none; } }
+
+/* legend chips */
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--muted); }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono);
+  font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 2px 9px 2px 7px; border-radius: 999px; border: 1px solid var(--grid);
+  background: var(--surface); color: var(--text); white-space: nowrap;
+}
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* roadmap */
+.rail { display: block; width: 100%; height: auto; min-width: 560px; }
+.phases { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
+.phase {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
+  padding: 14px 16px 16px; display: grid; gap: 8px; align-content: start; min-width: 0;
+  border-top: 3px solid var(--st);
+}
+.phase-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.phase-n { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.phase ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; }
+.phase li::marker { color: var(--muted); }
+.phase code, .callout code, .slides code { font-family: var(--font-mono); font-size: 0.92em; }
+
+.callout {
+  background: var(--elevated); border-radius: 8px; padding: 14px 16px;
+  display: grid; gap: 6px; font-size: 14px; max-width: 80ch;
+}
+
+/* slides */
+.slides { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.slides li { background: var(--surface); display: grid; grid-template-columns: 44px 1fr auto; gap: 12px; align-items: baseline; padding: 11px 14px; }
+.slides .sn { font-family: var(--font-mono); color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.slides .st { font-weight: 600; }
+.slides .sd { color: var(--muted); font-size: 14px; }
+.slides .sf { font-family: var(--font-mono); font-size: 12px; color: var(--accent-text); white-space: nowrap; }
+.slides .body { min-width: 0; }
+@media (max-width: 560px) {
+  .slides li { grid-template-columns: 32px 1fr; }
+  .slides .sf { grid-column: 2; }
+}
+footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--grid); padding-top: 14px; }
+</style>
+
+<!--
+  DotBot drawing: a simplified static port of BotGlyph.tsx
+  (PyDotBot console-web, Inria, BSD-3-Clause).
+-->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="bot" viewBox="-24 -24 48 48">
+      <rect x="-22" y="-9" width="6.5" height="18" rx="2" style="fill:var(--tyre);stroke:var(--bot-edge);stroke-width:1"/>
+      <rect x="15.5" y="-9" width="6.5" height="18" rx="2" style="fill:var(--tyre);stroke:var(--bot-edge);stroke-width:1"/>
+      <polygon points="-12,-19 12,-19 17,-14 17,14 12,19 -12,19 -17,14 -17,-14" style="fill:var(--botc,#22c55e);stroke:var(--bot-edge);stroke-width:1"/>
+      <circle cx="0" cy="6" r="2.6" style="fill:var(--bot-white);stroke:var(--bot-dark);stroke-width:0.8"/>
+      <circle cx="0" cy="-7" r="5.8" style="fill:var(--bot-dark)"/>
+      <circle class="led" cx="0" cy="-7" r="4" style="fill:var(--led,#38bdf8);stroke:var(--bot-white);stroke-width:1.4"/>
+    </symbol>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+    </marker>
+  </defs>
+</svg>
+
+<div class="wrap">
+  <header id="hdr"></header>
+  <section id="numbers-sec"></section>
+  <section id="fig1"></section>
+  <section id="fig2"></section>
+  <section id="fig3"></section>
+  <section id="fig4"></section>
+  <section id="slides-sec"></section>
+  <footer id="ftr"></footer>
+</div>
+
+<script>
+/* ---------- all content lives here ---------- */
+const DATA = {
+  meta: {
+    title: "DotBots in the LAKE",
+    eyebrow: "IETF 127 hackathon · San Francisco · 15 Nov 2026",
+    goal: "Run <b>EDHOC (RFC 9528)</b> via <b>lakers</b> (Rust) on DotBot robots (nRF5340), inside the <b>swarmit TrustZone sandbox</b>, deployed over the air. Then a live swarm of robots authenticating to a server, and later <b>ELA</b> (draft-ietf-lake-authz) enrollment.",
+    continues: "Continues the IETF 126 hackathon project of the same name (Vienna, Jul 2026).",
+    tags: [["lakers", "main cac9ef7"], ["Rust", "1.96.1"], ["swarmit", "0.12.0"], ["EDHOC", "RFC 9528"], ["ELA", "draft-ietf-lake-authz"]]
+  },
+  status: {
+    done:     { label: "Done",        color: "var(--s-Running)" },
+    progress: { label: "In progress", color: "var(--s-Programming)" },
+    built:    { label: "Built, not on hardware", color: "var(--s-Bootloader)" },
+    next:     { label: "Next",        color: "var(--s-Inactive)" }
+  },
+  numbers: [
+    { v: "813", u: "ms", k: "Full handshake, self-test on one robot" },
+    { v: "402", u: "ms", k: "Robot crypto, robot to server over radio" },
+    { v: "1.5", u: "s",  k: "End to end over radio (1.5 to 1.7 s)" },
+    { v: "37/45/19/9", u: "B", k: "message_1 to message_4" },
+    { v: "24", u: "s",   k: "OTA flash of a 48.7 KB image" },
+    { v: "46.8", u: "KB", k: "Image with per-robot identity" }
+  ],
+  arch: {
+    caption: "<b>Figure 1. Architecture.</b> The robot is the EDHOC Initiator, the server is the Responder. Only the gateway runs locally; broker, responder and web page live on the deploy server.",
+    robots: { title: "DotBot robots", lines: ["nRF5340 · lakers (Rust)", "swarmit TrustZone sandbox", "flashed over the air"], role: "EDHOC Initiator" },
+    radio: { title: "Mari radio", sub: "TSCH-like", lines: ["1 uplink cell per robot", "per slotframe", "shared downlink cells"] },
+    localGroup: "on the laptop",
+    gateway: { title: "Gateway", lines: ["nRF5340-DK on USB"], mono: ["dotbot run gateway"] },
+    mqtt: { title: "MQTT over TLS", mono: "port 8883" },
+    serverGroup: "deploy server",
+    broker: { title: "Broker", lines: ["Mosquitto, TLS only"], mono: ["mqtt.fedrecheski.com"], status: "done" },
+    responder: { title: "EDHOC Responder", lines: ["lakers-python", "server backend"], role: "Responder", status: "progress" },
+    web: { title: "Live web page", lines: [], mono: ["dotbot-lake.", "fedrecheski.com"], status: "progress" }
+  },
+  flow: {
+    caption: "<b>Figure 2. The handshake on the wire.</b> One square per byte. Uplink in red, downlink in blue. message_3 grows to 28 B with the per-device kid. Every message rides in a 4-field frame.",
+    messages: [
+      { name: "message_1", bytes: 37, dir: "up" },
+      { name: "message_2", bytes: 45, dir: "down" },
+      { name: "message_3", bytes: 19, dir: "up", ext: 28, note: "28 B with per-device kid" },
+      { name: "message_4", bytes: 9,  dir: "down", note: "key confirmation" }
+    ],
+    end: "same session keys on both sides",
+    frame: ["0xED", "kind", "session", "msg"]
+  },
+  timing: {
+    caption: "<b>Figure 3. Where the time goes</b>, drawn to scale. Crypto on the robot is software P-256. Over the air, radio and MQTT dominate; the host spends 1 to 2 ms.",
+    axisMax: 2000,
+    steps: [
+      { name: "msg1",        ms: 97,  color: "var(--area-0)" },
+      { name: "msg2 build",  ms: 300, color: "var(--area-1)" },
+      { name: "msg2 verify", ms: 305, color: "var(--area-2)" },
+      { name: "msg3 verify", ms: 104, color: "var(--area-3)" }
+    ],
+    selftestTotal: 813,
+    robotCrypto: 402,
+    e2e: [1500, 1700]
+  },
+  phases: [
+    { n: 1, title: "Fresh start", status: "done", items: [
+      "New project on lakers main (cac9ef7), Rust 1.96.1, swarmit 0.12.0",
+      "Found: the July NSC veneer import library was stale (veneers moved in 0.12.0)",
+      "Replaced it and added a verify script"
+    ]},
+    { n: 2, title: "Self-test on a robot", status: "done", items: [
+      "Initiator + responder on one robot",
+      "813 ms per handshake (software P-256)",
+      "OTA flash: 48.7 KB in ~24 s"
+    ]},
+    { n: 3, short: "Over radio", title: "Robot to computer over radio", status: "done", items: [
+      "Keys match on both sides",
+      "Robot crypto 402 ms, end to end 1.5 to 1.7 s",
+      "Retries proven: message_4 lost twice, message_3 resent, then OK"
+    ]},
+    { n: 4, title: "Server and live page", status: "progress", items: [
+      "Own MQTT broker on the deploy server (done, TLS only)",
+      "Web page: swarm grid, live LED states, message animation, replay demo; map mode later with Lighthouse positions",
+      "Responder moved to a server backend; only the gateway runs locally"
+    ]},
+    { n: 5, title: "Per-robot identity", status: "built", items: [
+      "P-256 key derived from the device id (HKDF-SHA256, demo master secret)",
+      "kid = 8-byte device id",
+      "Server rejects an identity that does not match the radio address",
+      "Rust and Python derivations agree; image 46.8 KB"
+    ]},
+    { n: 6, title: "Swarm, then ELA", status: "next", items: [
+      "5 robots at once",
+      "One-shot \"handshake now\" trigger for all robots",
+      "Measure time until N robots are done",
+      "ELA: server as V, enrollment server W authorizes each robot, robot as U"
+    ]}
+  ],
+  roadmapCaption: "<b>Figure 4. Roadmap.</b> Phases 1 to 3 ran on hardware today. Phase 5 is built and tested off-target.",
+  scale: {
+    title: "Scale note",
+    text: "The downlink is the bottleneck, not the uplink. A huge schedule has 12 downlink cells per ~265 ms slotframe: about 45 downlink messages per second for the whole swarm, and each handshake needs 2. Fine for 5 robots; it matters at 100."
+  },
+  slides: [
+    { t: "DotBots in the LAKE", d: "EDHOC on a robot swarm, IETF 127. Picks up from IETF 126, Vienna.", f: "" },
+    { t: "Goal", d: "lakers (Rust) running EDHOC inside the swarmit TrustZone sandbox, deployed over the air.", f: "" },
+    { t: "Architecture", d: "Robot as Initiator, server as Responder, gateway and MQTT broker in between.", f: "Fig 1" },
+    { t: "The handshake on the wire", d: "Four messages, 37/45/19/9 bytes, one frame format.", f: "Fig 2" },
+    { t: "Numbers", d: "813 ms self-test, 402 ms robot crypto, 1.5 to 1.7 s end to end, 24 s OTA.", f: "Fig 3 + strip" },
+    { t: "What we learned", d: "Stale NSC veneers after swarmit 0.12.0; retries recover lost messages.", f: "Fig 4" },
+    { t: "Per-robot identity and the live page", d: "Keys from device ids, server checks against the radio address; swarm grid demo.", f: "Fig 4" },
+    { t: "Next: the swarm, then ELA", d: "5 robots, one trigger, time to N done; then U, V, W enrollment. Downlink limits scale.", f: "Fig 4 + note" }
+  ],
+  footer: "Plan of record for the IETF 127 hackathon, 15 Nov 2026. DotBot drawing simplified from the PyDotBot console-web (Inria, BSD-3-Clause)."
+};
+
+/* ---------- helpers ---------- */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const T = (x, y, s, cls, anchor = "start") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
+const bot = (cx, cy, size, color, led, blink) =>
+  `<use href="#bot" x="${cx - size / 2}" y="${cy - size / 2}" width="${size}" height="${size}" style="--botc:${color};--led:${led}"${blink ? ' class="led-blink"' : ""}/>`;
+const statusDot = (x, y, key) => {
+  const s = DATA.status[key];
+  return `<circle cx="${x}" cy="${y - 4}" r="4.5" style="fill:${s.color}"/>` + T(x + 10, y, s.label, "t-small");
+};
+const head = (eyebrow, title) => `<div class="sec-head"><span class="eyebrow">${esc(eyebrow)}</span><h2>${esc(title)}</h2></div>`;
+
+function node(x, y, w, h, n) {
+  let out = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" class="node"/>`;
+  let yy = y + 26;
+  out += T(x + 14, yy, n.title, "t-title");
+  for (const l of n.lines || []) { yy += 18; out += T(x + 14, yy, l, "t-body"); }
+  for (const l of n.mono || []) { yy += 18; out += T(x + 14, yy, l, "t-mono"); }
+  if (n.status) out += statusDot(x + 18, y + h - 12, n.status);
+  return out;
+}
+
+/* ---------- header ---------- */
+function renderHeader() {
+  const m = DATA.meta;
+  const st = Object.values(DATA.status).map(s => `<span class="chip"><span class="dot" style="background:${s.color}"></span>${esc(s.label)}</span>`).join("");
+  document.getElementById("hdr").innerHTML = `
+    <span class="eyebrow">${esc(m.eyebrow)}</span>
+    <div class="title-row">
+      <svg width="132" height="52" viewBox="0 0 132 52" aria-hidden="true">
+        ${bot(26, 26, 48, "var(--s-Running)", "var(--s-Bootloader)", true)}
+        ${bot(66, 26, 48, "var(--s-Running)", "var(--s-Running)", false)}
+        ${bot(106, 26, 48, "var(--s-Programming)", "var(--accent)", false)}
+      </svg>
+      <h1>${esc(m.title)}</h1>
+    </div>
+    <p class="goal">${m.goal}</p>
+    <p style="color:var(--muted);font-size:14px">${esc(m.continues)}</p>
+    <div class="tags">${m.tags.map(([k, v]) => `<span class="tag">${esc(k)} <b>${esc(v)}</b></span>`).join("")}</div>
+    <div class="legend">${st}</div>`;
+}
+
+/* ---------- numbers ---------- */
+function renderNumbers() {
+  document.getElementById("numbers-sec").innerHTML = head("For the slides", "Numbers") +
+    `<div class="numbers">${DATA.numbers.map(n => `<div class="num"><div class="v${n.v.length > 6 ? " long" : ""}">${esc(n.v)}<small>${esc(n.u)}</small></div><div class="k">${esc(n.k)}</div></div>`).join("")}</div>`;
+}
+
+/* ---------- Figure 1: architecture ---------- */
+function renderArch() {
+  const a = DATA.arch;
+  let s = `<svg viewBox="0 0 1040 340" style="min-width:820px" role="img" aria-label="Architecture: robots, radio, gateway, MQTT broker, responder and web page">`;
+  // robots
+  s += bot(70, 110, 54, "var(--s-Running)", "var(--s-Bootloader)", true);
+  s += bot(140, 140, 54, "var(--s-Running)", "var(--s-Running)", false);
+  s += bot(78, 178, 54, "var(--s-Running)", "var(--accent)", false);
+  s += T(105, 236, a.robots.title, "t-title", "middle");
+  s += T(105, 254, a.robots.role, "t-acc", "middle");
+  a.robots.lines.forEach((l, i) => s += T(105, 272 + i * 17, l, "t-body", "middle"));
+  // radio link
+  s += `<line x1="205" y1="145" x2="368" y2="145" class="link-radio" marker-start="url(#ah)" marker-end="url(#ah)"/>`;
+  s += T(286, 116, a.radio.title, "t-strong", "middle");
+  s += T(286, 132, a.radio.sub, "t-small", "middle");
+  a.radio.lines.forEach((l, i) => s += T(286, 168 + i * 15, l, "t-small", "middle"));
+  // local group + gateway
+  s += `<rect x="372" y="72" width="166" height="160" rx="10" class="group"/>` + T(382, 64, a.localGroup, "t-group");
+  s += node(380, 92, 150, 110, a.gateway);
+  // mqtt link
+  s += `<line x1="530" y1="145" x2="673" y2="145" class="link" marker-start="url(#ah)" marker-end="url(#ah)"/>`;
+  s += T(602, 134, a.mqtt.title, "t-strong", "middle");
+  s += T(602, 164, a.mqtt.mono, "t-mono", "middle");
+  // server group
+  s += `<rect x="652" y="30" width="380" height="296" rx="10" class="group"/>` + T(664, 22, a.serverGroup, "t-group");
+  s += node(675, 90, 162, 116, a.broker);
+  s += node(866, 46, 154, 128, a.responder);
+  s += node(866, 192, 154, 120, a.web);
+  s += `<path d="M837 128 H852 V110 H864" class="link" marker-end="url(#ah)" marker-start="url(#ah)"/>`;
+  s += `<path d="M837 168 H852 V252 H864" class="link" marker-end="url(#ah)"/>`;
+  s += `</svg>`;
+  document.getElementById("fig1").innerHTML = head("Figure 1", "Architecture") +
+    `<figure><div class="fig-box">${s}</div><figcaption>${a.caption}</figcaption></figure>`;
+}
+
+/* ---------- Figure 2: sequence ---------- */
+function renderFlow() {
+  const f = DATA.flow;
+  const L = 130, R = 630, MID = 380, CELL = 6;
+  let s = `<svg viewBox="0 0 760 520" style="min-width:600px" role="img" aria-label="EDHOC handshake sequence with message sizes">`;
+  // headers
+  s += bot(L, 46, 58, "var(--s-Running)", "var(--s-Bootloader)", true);
+  s += T(L, 98, "Robot", "t-title", "middle") + T(L, 115, "EDHOC Initiator", "t-acc", "middle");
+  // server glyph: three stacked units
+  for (let i = 0; i < 3; i++) s += `<rect x="${R - 26}" y="${22 + i * 16}" width="52" height="13" rx="3" class="node"/><circle cx="${R + 16}" cy="${28.5 + i * 16}" r="2.2" style="fill:var(--s-Running)"/>`;
+  s += T(R, 98, "Server", "t-title", "middle") + T(R, 115, "EDHOC Responder", "t-acc", "middle");
+  // relay band
+  s += `<rect x="${MID - 52}" y="132" width="104" height="300" rx="6" class="node-soft"/>`;
+  s += T(MID, 150, "gateway", "t-small", "middle") + T(MID, 164, "+ MQTT broker", "t-small", "middle");
+  s += `<line x1="${L}" y1="128" x2="${L}" y2="440" class="lifeline"/><line x1="${R}" y1="128" x2="${R}" y2="440" class="lifeline"/>`;
+  f.messages.forEach((m, i) => {
+    const y = 200 + i * 66;
+    const up = m.dir === "up";
+    const x1 = up ? L + 4 : R - 4, x2 = up ? R - 4 : L + 4;
+    s += `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" class="link" marker-end="url(#ah)"/>`;
+    s += T(up ? L + 16 : R - 16, y - 9, m.name, "t-mono-b", up ? "start" : "end");
+    s += T(up ? R - 16 : L + 16, y - 9, `${m.bytes} B`, "t-mono-b", up ? "end" : "start");
+    const n = m.ext || m.bytes, w = n * CELL, x0 = MID - w / 2;
+    for (let b = 0; b < n; b++) {
+      const cls = b < m.bytes ? (up ? "byte" : "byte-down") : "byte-ext";
+      s += `<rect x="${x0 + b * CELL + 0.5}" y="${y + 8}" width="${CELL - 1.5}" height="9" rx="1" class="${cls}"${cls === "byte-ext" ? ' style="fill:none;stroke-width:0.8"' : ""}/>`;
+    }
+    if (m.note) s += T(MID, y + 33, m.note, "t-small", "middle");
+  });
+  // keys
+  const key = x => `<circle cx="${x - 7}" cy="466" r="6" style="fill:none;stroke:var(--s-Running);stroke-width:2.2"/><path d="M${x - 1} 466 H${x + 12} M${x + 8} 466 V471 M${x + 12} 466 V471" style="stroke:var(--s-Running);stroke-width:2.2;fill:none"/>`;
+  s += key(L) + key(R);
+  s += `<line x1="${L + 22}" y1="466" x2="${R - 22}" y2="466" style="stroke:var(--s-Running);stroke-width:1.5;stroke-dasharray:2 4"/>`;
+  s += `<rect x="${MID - 118}" y="454" width="236" height="24" rx="12" style="fill:var(--surface);stroke:var(--s-Running);stroke-width:1.2"/>`;
+  s += T(MID, 470, f.end, "t-strong", "middle");
+  // frame
+  const widths = [64, 64, 80, 150], gap = 4, tot = widths.reduce((a, b) => a + b, 0) + gap * 3;
+  let fx = MID - tot / 2 + 30;
+  s += T(fx - 12, 507, "frame", "t-small", "end");
+  f.frame.forEach((lab, i) => {
+    s += `<rect x="${fx}" y="490" width="${widths[i]}" height="24" rx="3" class="node"${i === 0 ? ' style="stroke:var(--accent)"' : ""}/>` + T(fx + widths[i] / 2, 506, i === 3 ? "msg …" : lab, "t-mono", "middle");
+    fx += widths[i] + gap;
+  });
+  s += `</svg>`;
+  document.getElementById("fig2").innerHTML = head("Figure 2", "Handshake sequence") +
+    `<figure><div class="fig-box">${s}</div><figcaption>${f.caption}</figcaption></figure>`;
+}
+
+/* ---------- Figure 3: timing ---------- */
+function renderTiming() {
+  const t = DATA.timing;
+  const X0 = 200, X1 = 790, k = (X1 - X0) / t.axisMax, x = ms => X0 + ms * k;
+  const BH = 30;
+  let s = `<svg viewBox="0 0 820 330" style="min-width:640px" role="img" aria-label="Timing bar chart in milliseconds">`;
+  // grid
+  for (let v = 0; v <= t.axisMax; v += 250) s += `<line x1="${x(v)}" y1="56" x2="${x(v)}" y2="282" class="gridline"/>`;
+  // legend
+  let lx = X0;
+  t.steps.forEach(st => {
+    s += `<rect x="${lx}" y="14" width="12" height="12" rx="2" style="fill:${st.color}"/>` + T(lx + 18, 24, `${st.name}`, "t-small");
+    lx += 22 + st.name.length * 6.6 + 18;
+  });
+  // row 1: self-test breakdown
+  const rows = [70, 150, 230];
+  s += T(0, rows[0] + 13, "Self-test, one robot", "t-strong") + T(0, rows[0] + 29, "initiator + responder", "t-small");
+  let acc = 0;
+  t.steps.forEach(st => {
+    s += `<rect x="${x(acc)}" y="${rows[0]}" width="${st.ms * k}" height="${BH}" style="fill:${st.color};stroke:var(--surface);stroke-width:1"/>`;
+    s += T(x(acc) + st.ms * k / 2, rows[0] + 19, `${st.ms}`, "t-onbar", "middle");
+    acc += st.ms;
+  });
+  s += `<line x1="${x(t.selftestTotal)}" y1="${rows[0] - 6}" x2="${x(t.selftestTotal)}" y2="${rows[0] + BH + 6}" style="stroke:var(--text);stroke-width:1.5"/>`;
+  s += T(x(t.selftestTotal) + 8, rows[0] + 20, `${t.selftestTotal} ms per handshake`, "t-mono-b");
+  s += T(X0, rows[0] + BH + 16, "step times approximate (~), software P-256", "t-small");
+  // row 2: robot crypto
+  s += T(0, rows[1] + 13, "Robot crypto", "t-strong") + T(0, rows[1] + 29, "over radio, robot side", "t-small");
+  s += `<rect x="${X0}" y="${rows[1]}" width="${t.robotCrypto * k}" height="${BH}" style="fill:var(--s-Running)"/>`;
+  s += T(x(t.robotCrypto) + 8, rows[1] + 20, `${t.robotCrypto} ms`, "t-mono-b");
+  // row 3: end to end
+  s += T(0, rows[2] + 13, "End to end", "t-strong") + T(0, rows[2] + 29, "robot ↔ server over radio", "t-small");
+  s += `<rect x="${X0}" y="${rows[2]}" width="${t.e2e[0] * k}" height="${BH}" style="fill:var(--bar)"/>`;
+  s += `<rect x="${x(t.e2e[0])}" y="${rows[2]}" width="${(t.e2e[1] - t.e2e[0]) * k}" height="${BH}" style="fill:var(--bar-soft)"/>`;
+  s += `<rect x="${X0}" y="${rows[2]}" width="${t.robotCrypto * k}" height="${BH}" style="fill:var(--s-Running);opacity:.9"/>`;
+  s += T(x(t.e2e[1]) + 8, rows[2] + 20, "1.5–1.7 s", "t-mono-b");
+  s += T(X0, rows[2] + BH + 16, "green = robot crypto (402 ms); the rest is radio + MQTT; host cpu 1 to 2 ms", "t-small");
+  // axis
+  s += `<line x1="${X0}" y1="290" x2="${X1}" y2="290" class="axis"/>`;
+  for (let v = 0; v <= t.axisMax; v += 250) {
+    s += `<line x1="${x(v)}" y1="290" x2="${x(v)}" y2="${v % 500 === 0 ? 296 : 293}" class="axis"/>`;
+    if (v % 500 === 0) s += T(x(v), 310, v === 0 ? "0" : `${v}`, "t-small", "middle");
+  }
+  s += T(X1, 326, "time (ms)", "t-small", "end");
+  s += `</svg>`;
+  document.getElementById("fig3").innerHTML = head("Figure 3", "Timing") +
+    `<figure><div class="fig-box">${s}</div><figcaption>${t.caption}</figcaption></figure>`;
+}
+
+/* ---------- Figure 4: roadmap ---------- */
+function renderRoadmap() {
+  const P = DATA.phases, W = 900, step = W / P.length;
+  let rail = `<svg class="rail" viewBox="0 0 ${W} 74" role="img" aria-label="Phase status rail">`;
+  rail += `<line x1="${step / 2}" y1="24" x2="${W - step / 2}" y2="24" style="stroke:var(--grid);stroke-width:3"/>`;
+  P.forEach((p, i) => {
+    const cx = step / 2 + i * step, c = DATA.status[p.status].color;
+    if (i < P.length - 1 && p.status === "done" && P[i + 1].status !== "next")
+      rail += `<line x1="${cx}" y1="24" x2="${cx + step}" y2="24" style="stroke:var(--s-Running);stroke-width:3"/>`;
+    rail += `<circle cx="${cx}" cy="24" r="13" style="fill:${c};stroke:var(--surface);stroke-width:3"/>`;
+    rail += T(cx, 28.5, p.n, "t-onbar", "middle");
+    rail += T(cx, 60, p.short || p.title, "t-small", "middle");
+  });
+  rail += `</svg>`;
+  const cards = P.map(p => {
+    const st = DATA.status[p.status];
+    return `<article class="phase" style="--st:${st.color}">
+      <div class="phase-top"><span class="phase-n">Phase ${p.n}</span><span class="chip"><span class="dot" style="background:${st.color}"></span>${esc(st.label)}</span></div>
+      <h3>${esc(p.title)}</h3>
+      <ul>${p.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
+    </article>`;
+  }).join("");
+  document.getElementById("fig4").innerHTML = head("Figure 4", "Roadmap") +
+    `<figure><div class="fig-box">${rail}</div><div class="phases">${cards}</div><figcaption>${DATA.roadmapCaption}</figcaption></figure>
+     <div class="callout"><h3>${esc(DATA.scale.title)}</h3><p>${esc(DATA.scale.text)}</p></div>`;
+}
+
+/* ---------- slides ---------- */
+function renderSlides() {
+  document.getElementById("slides-sec").innerHTML = head("Presentation", "Slide outline") +
+    `<ol class="slides">${DATA.slides.map((sl, i) => `<li><span class="sn">${String(i + 1).padStart(2, "0")}</span><div class="body"><div class="st">${esc(sl.t)}</div><div class="sd">${esc(sl.d)}</div></div><span class="sf">${esc(sl.f)}</span></li>`).join("")}</ol>`;
+}
+
+renderHeader(); renderNumbers(); renderArch(); renderFlow(); renderTiming(); renderRoadmap(); renderSlides();
+document.getElementById("ftr").textContent = DATA.footer;
+</script>
