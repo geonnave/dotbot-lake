@@ -36,22 +36,41 @@ const APP = {
     state: { idle: "idle", running: "handshake", ok: "OK", fail: "FAIL", quiet: "quiet", waiting: "triggered" },
     legend: [
       ["blue", "blue: idle, waiting for Run"],
-      ["yellow", "yellow: handshake running"],
+      ["purple", "purple: handshake running"],
       ["green", "green: OK, keys derived"],
       ["red", "red: failed"],
       ["off", "off: not joined"],
     ],
-    bind: { ok: "kid = radio address", mismatch: "kid is not the radio address", off: "address check off", legacy: "shared test key" },
+    bind: { ok: "kid = radio address", mismatch: "kid is not the radio address", off: "address check off", unknown: "unknown credential" },
     footer:
       'LAKE handshake (EDHOC, <a href="https://www.rfc-editor.org/rfc/rfc9528" target="_blank" rel="noopener">RFC 9528</a>) with ' +
       '<a href="https://github.com/lake-rs/lakers" target="_blank" rel="noopener">lakers</a> on ' +
       '<a href="https://pydotbot.readthedocs.io/" target="_blank" rel="noopener">DotBots</a> (Inria AIO), ' +
       "inside the swarmit TrustZone sandbox, over the Mari radio. Message sizes in bytes. " +
-      "The key fingerprint is the first 4 bytes of SHA-256(OSCORE master secret || salt); no secret leaves either side.",
+      "The key fingerprint is the first 4 bytes of SHA-256(OSCORE master secret || salt). " +
+      "For this demo the responder also publishes the raw messages and the derived secrets (Sequence view): " +
+      "every key here is public demo material, never a real one.",
+    seqLink: "Open in the Sequence view: every byte of the LAKE handshake →",
+    seq: {
+      pickWait: "No robot yet.",
+      robot: "Robot", robotSub: "U · LAKE Initiator",
+      server: "Server", serverSub: "LAKE Responder",
+      none: "No handshake seen for this robot yet. Press Run handshake and it draws here, byte by byte.",
+      demo: "<b>DEMO</b> sample bytes: one recorded lakers-python handshake, replayed for every simulated robot. Not real traffic.",
+      follow: "Follows this robot's latest LAKE handshake (EDHOC, RFC 9528), live.",
+      resent: "resent",
+      header: "frame",
+      robotLog: "robot log",
+      results: "Result",
+      notPublished: "not published by the responder",
+      secretsNote: "Published only because every key in this demo is public demo material.",
+    },
+    msgName: { 1: "message_1", 2: "message_2", 3: "message_3", 4: "message_4", 15: "error", 16: "trigger" },
+    errCode: { 1: "host rejected message_1", 2: "robot rejected message_2", 3: "host rejected message_3", 4: "robot rejected message_4" },
   },
   broker: {
     viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
-    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots"],
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/responder", "dotbot-lake/+/robots", "dotbot-lake/+/seq/+"],
     cmdGapMs: 2000, // per robot; the responder enforces its own limits too
     cmdAllGapMs: 5000,
     reconnectMs: 4000,
@@ -62,10 +81,13 @@ const APP = {
     hintAfterMs: 6000,
     historyMax: 40,
     feedMax: 8,
+    seqStepMs: 420, // Sequence tab: live arrows appear at least this far apart, so m1 and m2 (2 ms apart) read in order
+    seqNewMs: 900,
+    triggerFreshMs: 10000, // a trigger this recent opens the next handshake's sequence
   },
   layout: { pad: 16, gap: 14, serverY: 42, maxCellOne: 230, maxCell: 200, minCellNarrow: 96, narrowBelow: 560 },
-  led: { off: "#161616", blue: "#3b82f6", yellow: "#facc15", green: "#22c55e", red: "#ef4444" },
-  body: { idle: "var(--idle)", running: "var(--warn)", ok: "var(--ok)", fail: "var(--err)" },
+  led: { off: "#161616", blue: "#3b82f6", purple: "#a855f7", green: "#22c55e", red: "#ef4444" },
+  body: { idle: "var(--idle)", running: "var(--run)", ok: "var(--ok)", fail: "var(--err)" },
   msg: { up: "var(--msg-up)", down: "var(--msg-down)", resend: "var(--warn)", fail: "var(--err)", trigger: "#3b82f6" },
   demo: {
     robots: ["35DDE85B43ECA461", "8C2F19D04B7E3A12", "1B9E64C2A05FD873", "E4710A9C3D28B556", "5A03CF7E91B4D2E0"],
@@ -73,6 +95,18 @@ const APP = {
     m2LossRate: 0.12, // message_2 lost once: the robot resends message_1 after 3 s
     failRate: 0.04, // the host rejects message_3
     sizes: [37, 45, 28, 9],
+    // DEMO sample bytes for the Sequence tab: one handshake recorded with host/test_offline.py (lakers-python
+    // initiator with the identity of 35DDE85B43ECA461, host responder). Shown labelled as demo only.
+    sample: {
+      m1: "03025820f91e8f5c820f837d5e2ae641d1db7b630a0b5463f41faed59805830ccde06edf24",
+      m2: "582bafc433f47e15798c7d803ba4524180e00fe2273675ad2d7bef85e447d573fcbdfac7519f5539904b61e2a3",
+      m3: "581a6cffeed48a4fbaee8a68943ad8aa949b57153b250615f3535500",
+      m4: "4834c7097d132c52d7",
+      prk_out: "da2850854c14910879d1d00065128514c6d2c1d5f8c4e31f79e68defba901b20",
+      oscore_secret: "8c2ee658d7b705cc29ca3de233db6289",
+      oscore_salt: "cdacc55555f07826",
+      key: "0712dbec",
+    },
   },
 };
 
@@ -158,12 +192,15 @@ const S = {
   cmdAt: new Map(), // dev or "all" -> last Run press (ms)
   pulses: [],
   geom: null,
+  view: "swarm", // "swarm" | "sequence" (URL hash: #swarm, #sequence-<dev>)
+  seqDev: null, // the robot the Sequence view shows
+  sheetKey: null,
 };
 
 function robot(dev) {
   let r = S.robots.get(dev);
   if (!r) {
-    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true, present: null, swarm: null, ident: {}, triggered: 0 };
+    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true, present: null, swarm: null, ident: {}, triggered: 0, trig: null, showAt: 0 };
     S.robots.set(dev, r);
     S.order.push(dev);
     layout();
@@ -174,7 +211,7 @@ function robot(dev) {
 function findHs(r, s, create, t) {
   for (let i = r.hs.length - 1; i >= Math.max(0, r.hs.length - 4); i--) if (r.hs[i].s === s) return r.hs[i];
   if (!create) return null;
-  const hs = { s, t0: t, t1: null, status: "running", sizes: [null, null, null, null], hostDup: 0, robotResends: 0 };
+  const hs = { s, t0: t, t1: null, status: "running", sizes: [null, null, null, null], hostDup: 0, robotResends: 0, steps: [], stepKeys: new Set(), derived: null };
   r.hs.push(hs);
   if (r.hs.length > APP.timing.historyMax) r.hs.shift();
   return hs;
@@ -182,6 +219,26 @@ function findHs(r, s, create, t) {
 
 const duration = (hs) => (hs.robotMs != null ? hs.robotMs : hs.hostMs);
 const resends = (hs) => Math.max(hs.hostDup || 0, hs.robotResends || 0);
+
+/* One entry of the Sequence tab: an arrow (dir up = robot to server, down = server to robot, with the frame
+ * in hex) or a note on a lifeline (a robot log line). Steps are keyed so a retained .../seq/<dev> replay
+ * does not add them twice. Live steps get a showAt at least seqStepMs after the previous one. */
+function addStep(r, hs, ev, seed, step) {
+  const key = `${ev.ev}|${ev.t}|${ev.msg || ""}|${ev.n || ""}|${step.part || ""}`;
+  if (hs.stepKeys.has(key)) return;
+  if (!hs.steps.length && r.trig && !r.trig.used && step.t >= r.trig.t && step.t - r.trig.t < APP.timing.triggerFreshMs) {
+    r.trig.used = true;
+    hs.steps.push({ ...r.trig.step, showAt: seed ? 0 : r.trig.step.showAt });
+  }
+  hs.stepKeys.add(key);
+  hs.steps.push({ ...step, showAt: seed ? 0 : nextShow(r) });
+}
+function nextShow(r) {
+  const now = Date.now();
+  r.showAt = Math.max(now, r.showAt + APP.timing.seqStepMs);
+  return r.showAt;
+}
+const isHex = (h) => typeof h === "string" && /^([0-9a-f]{2})*$/i.test(h);
 
 function handle(ev, seed, swarm) {
   if (!ev || typeof ev.dev !== "string" || !/^[0-9A-F]{16}$/i.test(ev.dev)) return;
@@ -194,6 +251,7 @@ function handle(ev, seed, swarm) {
   if (typeof ev.bind === "string") r.ident.bind = ev.bind;
   if (typeof ev.derive_ms === "number") r.ident.derive_ms = ev.derive_ms;
   if (ev.ev === "trigger") {
+    if (isHex(ev.frame)) r.trig = { t, used: false, step: { t, dir: "down", frame: ev.frame, label: "trigger", showAt: seed ? 0 : nextShow(r) } };
     r.lastT = Math.max(r.lastT, now);
     if (!seed) { r.triggered = now; pulse(r, "down", "run", "trigger"); }
     return render();
@@ -208,6 +266,20 @@ function handle(ev, seed, swarm) {
   if (!hs) return render();
   const wasFinal = hs.status !== "running";
   if (kind === "m1" || kind === "robot_trigger") r.triggered = 0;
+  const arrow = (extra) => isHex(ev.frame) && addStep(r, hs, ev, seed, { t, dir: ev.dir === "down" ? "down" : "up", frame: ev.frame, ...extra });
+  switch (kind) {
+    case "m1": case "m2": case "m3": case "m4": arrow({}); break;
+    case "resend":
+      if (isHex(ev.frame)) addStep(r, hs, ev, seed, { t, dir: "up", frame: ev.frame, resend: ev.n, part: "a" });
+      if (isHex(ev.reply)) addStep(r, hs, ev, seed, { t, dir: "down", frame: ev.reply, resend: ev.n, part: "b" });
+      break;
+    case "fail": arrow({}); break;
+    case "robot_resend": addStep(r, hs, ev, seed, { t, note: `no m${ev.msg + 1}, resend m${ev.msg} (${ev.n}/${ev.of})`, warn: true }); break;
+    case "robot_trigger": addStep(r, hs, ev, seed, { t, note: `trigger ${ev.nonce}, session ${ev.s}, run ${ev.run}` }); break;
+    case "robot_ok": addStep(r, hs, ev, seed, { t, note: `OK ${ev.t_ms} ms, cpu ${ev.cpu_ms} ms, tx ${ev.tx}, key ${ev.key}` }); break;
+    case "robot_fail": addStep(r, hs, ev, seed, { t, note: `FAIL ${ev.reason || ""}`, warn: true }); break;
+  }
+  if (kind === "ok" && isHex(ev.prk_out)) hs.derived = { prk_out: ev.prk_out, oscore_secret: ev.oscore_secret, oscore_salt: ev.oscore_salt };
   switch (kind) {
     case "m1": hs.sizes[0] = ev.size; if (!seed) pulse(r, "up", `m1 · ${ev.size} B`); break;
     case "m2": hs.sizes[1] = ev.size; if (!seed) pulse(r, "down", `m2 · ${ev.size} B`); break;
@@ -250,7 +322,7 @@ function robotState(r, now) {
   if (!last) return { state: waiting ? "waiting" : "idle", led: quiet ? "off" : "blue", quiet };
   if (quiet) return { state: last.status === "running" ? "idle" : last.status, led: "off", quiet: true };
   if (last.status === "running" && now - r.lastT > APP.timing.quietAfterMs) return { state: "idle", led: "blue", quiet: false };
-  const led = { running: "yellow", ok: "green", fail: "red" }[last.status];
+  const led = { running: "purple", ok: "green", fail: "red" }[last.status];
   return { state: waiting && last.status !== "running" ? "waiting" : last.status, led, quiet: false };
 }
 
@@ -340,6 +412,7 @@ const $ = (id) => document.getElementById(id);
 const nodes = new Map(); // dev -> { el, glyph, size }
 
 function layout() {
+  if (S.view === "sequence") return render(); // the stage is hidden; laid out again on the way back
   const stage = $("stage");
   const W = stage.clientWidth;
   const hasPos = S.order.some((d) => S.robots.get(d).pos);
@@ -459,7 +532,7 @@ function render() {
     n.el.dataset.state = st.quiet ? "quiet" : st.state;
     n.el.dataset.quiet = st.quiet ? "1" : "0";
     n.el.setAttribute("aria-selected", S.selected === dev ? "true" : "false");
-    n.glyph.set(APP.body[st.state] || APP.body.idle, APP.led[st.led], st.led !== "off", st.led === "yellow");
+    n.glyph.set(APP.body[st.state] || APP.body.idle, APP.led[st.led], st.led !== "off", st.led === "purple");
     n.el.querySelector(".lbl").textContent = shortId(dev);
     let sub = "";
     if (st.quiet) sub = `<b>${APP.text.state.quiet}</b>${r.lastT ? ` · ${ago(r.lastT, now)}` : ""}`;
@@ -504,6 +577,7 @@ function render() {
 
   renderFeed(now);
   if (S.selected) renderSheet(now);
+  if (S.view === "sequence") renderSeqView(now);
 }
 
 function setPill(id, on, text) {
@@ -529,6 +603,7 @@ function renderFeed(now) {
 
 /* ------------------------------------------------------------------ details */
 function select(dev) {
+  if (S.selected !== dev) S.sheetKey = null;
   S.selected = dev;
   $("sheet").classList.add("open");
   $("sheet-bg").classList.add("open");
@@ -536,6 +611,7 @@ function select(dev) {
 }
 function closeSheet() {
   S.selected = null;
+  S.sheetKey = null;
   $("sheet").classList.remove("open");
   $("sheet-bg").classList.remove("open");
   render();
@@ -544,7 +620,37 @@ function closeSheet() {
 function renderSheet(now) {
   const r = S.robots.get(S.selected);
   if (!r) return;
+  const body = $("sheet-body");
+  if (S.sheetKey !== r.dev) {
+    S.sheetKey = r.dev;
+    body.innerHTML = `
+      <div class="head" id="sh-head"></div>
+      <button class="run" id="sheet-run"></button>
+      <a class="seq-link" id="sheet-seq" href="#sequence-${r.dev}">${APP.text.seqLink}</a>
+      <div id="sh-panel"></div>`;
+    $("sheet-run").onclick = () => runHandshake(r.dev);
+    $("sheet-seq").onclick = (e) => { e.preventDefault(); closeSheet(); setView("sequence", r.dev); };
+  }
   const st = robotState(r, now);
+  setHtml($("sh-head"), `
+      <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `at ${r.pos.x.toFixed(2)}, ${r.pos.y.toFixed(2)} m` : "no position"}</span></div>
+      <button class="close" id="sheet-close" aria-label="Close">×</button>`);
+  $("sheet-close").onclick = closeSheet;
+  setRun($("sheet-run"), r, now);
+  setHtml($("sh-panel"), summaryHtml(r, now));
+}
+
+function setRun(btn, r, now) {
+  const cool = now - (S.cmdAt.get(r.dev) || 0) < APP.broker.cmdGapMs;
+  btn.disabled = !(canRun() && !cool && robotState(r, now).state !== "running");
+  btn.textContent = cool ? APP.text.runWait : APP.text.run;
+}
+
+function setHtml(node, html) {
+  if (node._html !== html) { node.innerHTML = html; node._html = html; }
+}
+
+function summaryHtml(r, now) {
   const done = r.hs.filter((h) => h.status !== "running");
   const last = done[done.length - 1];
   const okN = done.filter((h) => h.status === "ok").length;
@@ -552,16 +658,10 @@ function renderSheet(now) {
   const fact = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
   const id = r.ident || {};
   const bindTag = id.bind ? `<span class="tag ${id.bind === "ok" ? "ok" : id.bind === "mismatch" ? "fail" : ""}">${esc(APP.text.bind[id.bind] || id.bind)}</span>` : "";
-  const cool = now - (S.cmdAt.get(r.dev) || 0) < APP.broker.cmdGapMs;
   const maxT = Math.max(1, ...done.map((h) => duration(h) || 0));
   const bars = done.slice(-20).map((h) => `<div title="${h.status} ${fmtMs(duration(h))}" style="height:${h.status === "ok" ? Math.max(8, (100 * (duration(h) || 0)) / maxT) : 100}%;background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></div>`).join("");
   const list = done.slice(-8).reverse().map((h) => `<li><span class="dot" style="background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></span>s=${h.s} ${h.status === "ok" ? `OK ${fmtMs(duration(h))}${h.key || h.keyRobot ? ` · ${h.key || h.keyRobot}` : ""}` : `FAIL ${esc(h.reason || "")}`}<span class="r">${ago(h.t1, now)}</span></li>`).join("");
-  $("sheet-body").innerHTML = `
-    <div class="head">
-      <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `at ${r.pos.x.toFixed(2)}, ${r.pos.y.toFixed(2)} m` : "no position"}</span></div>
-      <button class="close" id="sheet-close" aria-label="Close">×</button>
-    </div>
-    <button class="run" id="sheet-run" ${canRun() && !cool && !(st.state === "running") ? "" : "disabled"}>${cool ? APP.text.runWait : APP.text.run}</button>
+  return `
     <dl class="facts">
       ${fact("Last handshake", last ? `${last.status === "ok" ? "OK" : "FAIL"} · ${ago(last.t1, now)}${last.run ? ` · run ${last.run}` : ""}` : "–")}
       ${last && last.status === "fail" ? fact("Reason", esc(last.reason || "–")) : ""}
@@ -579,8 +679,223 @@ function renderSheet(now) {
     </dl>
     <div class="hist">${bars}</div>
     <ul class="hist-list">${list}</ul>`;
-  $("sheet-close").onclick = closeSheet;
-  $("sheet-run").onclick = () => runHandshake(r.dev);
+}
+
+/* ------------------------------------------------------------------ Sequence tab
+ * A tiny CBOR decoder (RFC 8949) for the few item types EDHOC messages use: unsigned and negative
+ * integers, byte and text strings, arrays and simple values, with 0 to 4 length bytes. */
+function cborItem(b, i) {
+  if (i >= b.length) throw new Error("end of data");
+  const ib = b[i], major = ib >> 5, ai = ib & 31;
+  let n = 1, val;
+  if (ai < 24) val = ai;
+  else if (ai === 24) { val = b[i + 1]; n = 2; }
+  else if (ai === 25) { val = (b[i + 1] << 8) | b[i + 2]; n = 3; }
+  else if (ai === 26) { val = ((b[i + 1] << 24) >>> 0) + ((b[i + 2] << 16) | (b[i + 3] << 8) | b[i + 4]); n = 5; }
+  else throw new Error(`unsupported length ${ai}`);
+  if (i + n > b.length) throw new Error("truncated header");
+  const item = { start: i, hdr: n, major, end: i + n };
+  if (major === 0) item.value = val;
+  else if (major === 1) item.value = -1 - val;
+  else if (major === 2 || major === 3) {
+    item.end = i + n + val;
+    if (item.end > b.length) throw new Error("truncated string");
+    item.len = val;
+  } else if (major === 4) {
+    item.items = [];
+    let j = i + n;
+    for (let k = 0; k < val; k++) { const it = cborItem(b, j); item.items.push(it); j = it.end; }
+    item.end = j;
+  } else if (major === 7) item.value = { 20: "false", 21: "true", 22: "null" }[ai] || `simple(${val})`;
+  else throw new Error(`unsupported major type ${major}`);
+  return item;
+}
+function cborSeq(b) {
+  const out = [];
+  for (let i = 0; i < b.length; ) { const it = cborItem(b, i); out.push(it); i = it.end; }
+  return out;
+}
+const hexBytes = (h) => (h.match(/../g) || []).map((x) => parseInt(x, 16));
+const hx = (b, a, z) => b.slice(a, z).map((v) => v.toString(16).padStart(2, "0")).join(" ");
+const typeName = (it) => it.major === 0 ? "uint" : it.major === 1 ? "nint" : it.major === 2 ? `bstr ${it.len}` : it.major === 3 ? `tstr ${it.len}` : it.major === 4 ? `array ${it.items.length}` : "simple";
+
+/* The fields of one frame: [{ name, note, hdr (hex of the CBOR head), body (hex), sub }] in byte order. */
+function frameFields(hex) {
+  const b = hexBytes(hex);
+  const kind = b[1], sess = b[2];
+  const fields = [{ name: APP.text.seq.header, cls: "hdr", body: hx(b, 0, 3), note: `0xED · ${APP.text.msgName[kind] || `kind ${kind}`} · session ${hx(b, 2, 3).toUpperCase()}` }];
+  const m = b.slice(3);
+  const item = (name, it, note) => ({ name, hdr: hx(m, it.start, it.start + it.hdr), body: hx(m, it.start + it.hdr, it.end), note: note || typeName(it) });
+  const intNote = (it) => `${typeName(it)} · ${it.value}`;
+  try {
+    if (kind === 1) {
+      const items = cborSeq(m);
+      if (items.length < 4) throw new Error("short message_1");
+      const [method, suites, gx, ci] = items;
+      fields.push(item("METHOD", method, intNote(method)));
+      fields.push(item("SUITES_I", suites, suites.items ? `array · ${suites.items.map((x) => x.value).join(", ")}` : intNote(suites)));
+      fields.push(item("G_X", gx, `${typeName(gx)} · ephemeral public key x`));
+      fields.push(item("C_I", ci, ci.major <= 1 ? `${intNote(ci)} (connection id)` : `${typeName(ci)} (connection id)`));
+      for (const it of items.slice(4)) fields.push(item("EAD_1", it, it.major <= 1 ? intNote(it) : typeName(it)));
+    } else if (kind === 2) {
+      const [it] = cborSeq(m);
+      const a = it.start + it.hdr;
+      fields.push({ name: "G_Y_CIPHERTEXT_2", hdr: hx(m, it.start, a), body: "", note: typeName(it), head: true });
+      fields.push({ name: "G_Y", body: hx(m, a, a + 32), note: "32 B · ephemeral public key y", sub: true });
+      fields.push({ name: "CIPHERTEXT_2", body: hx(m, a + 32, it.end), note: `${it.end - a - 32} B · encrypted (C_R, ID_CRED_R, MAC_2)`, sub: true });
+    } else if (kind === 3 || kind === 4) {
+      const [it] = cborSeq(m);
+      fields.push(item(kind === 3 ? "CIPHERTEXT_3" : "CIPHERTEXT_4", it, `${typeName(it)} · ${kind === 3 ? "AEAD (ID_CRED_I, Signature_or_MAC_3)" : "AEAD (EAD_4), key confirmation"}`));
+    } else if (kind === 15) {
+      fields.push({ name: "code", body: hx(m, 0, 1), note: APP.text.errCode[m[0]] || `error ${m[0]}` });
+      if (m.length > 1) fields.push({ name: "text", body: hx(m, 1, m.length), note: "ASCII" });
+    } else if (kind === 16) {
+      fields[0].note = `0xED · trigger · nonce ${hx(b, 2, 3).toUpperCase()}`;
+    } else if (m.length) fields.push({ name: "payload", body: hx(m, 0, m.length), note: "unknown kind" });
+  } catch (e) {
+    fields.push({ name: "raw", body: hx(m, 0, m.length), note: `not decoded: ${e.message}` });
+  }
+  return { kind, sess, size: m.length, fields };
+}
+
+function stepHtml(step, t0, now) {
+  const rel = `+${Math.max(0, Math.round(step.t - t0))} ms`;
+  if (step.note) {
+    return `<div class="seq-note${step.warn ? " warn" : ""}"><span>${APP.text.seq.robotLog}</span> ${esc(step.note)}<em>${rel}</em></div>`;
+  }
+  const f = frameFields(step.frame);
+  const name = APP.text.msgName[f.kind] || `kind ${f.kind}`;
+  const fail = f.kind === 15;
+  const tone = fail ? "fail" : step.resend ? "resend" : f.kind === 16 ? "trigger" : step.dir;
+  const fresh = step.showAt && now - step.showAt < APP.timing.seqNewMs ? " new" : "";
+  const rows = f.fields.map((x) => `
+      <div class="fld${x.cls ? ` ${x.cls}` : ""}${x.sub ? " sub" : ""}">
+        <div class="fk"><b>${esc(x.name)}</b><span>${esc(x.note || "")}</span></div>
+        <code>${x.hdr ? `<i>${x.hdr}</i>${x.body ? " " : ""}` : ""}${x.body}</code>
+      </div>`).join("");
+  return `
+    <div class="seq-msg ${step.dir} t-${tone}${fresh}">
+      <div class="arrow"><span class="lbl">${name}${step.resend ? ` <em class="rs">${APP.text.seq.resent}</em>` : ""} <small>${f.kind <= 4 ? `${f.size} B` : ""}</small></span><span class="when">${rel}</span></div>
+      <div class="bytes">${rows}</div>
+    </div>`;
+}
+
+function resultsHtml(r, hs) {
+  const T = APP.text.seq;
+  const fact = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  const sec = (h) => (isHex(h) && h ? `<code>${hx(hexBytes(h), 0, h.length / 2)}</code>` : `<span class="muted">${T.notPublished}</span>`);
+  const d = hs.derived || {};
+  const id = r.ident || {};
+  const match = hs.key && hs.keyRobot ? (hs.key === hs.keyRobot ? '<span class="tag ok">robot and host match</span>' : '<span class="tag fail">mismatch</span>') : "";
+  const status = hs.status === "ok" ? '<span class="tag ok">OK</span>' : hs.status === "fail" ? `<span class="tag fail">FAIL</span> ${esc(hs.reason || "")}` : '<span class="muted">running…</span>';
+  return `
+    <h3>${T.results} ${status}</h3>
+    <dl class="facts seq-res">
+      ${fact("PRK_out", sec(d.prk_out))}
+      ${fact("OSCORE master secret", sec(d.oscore_secret))}
+      ${fact("OSCORE master salt", sec(d.oscore_salt))}
+      ${fact("Key fingerprint", hs.key || hs.keyRobot ? `${hs.key || hs.keyRobot}${match}` : "–")}
+      ${fact("kid", id.kid ? esc(id.kid) : "–")}
+      ${fact("pk", id.pk ? `${esc(id.pk)}… <span class="muted">(x, first 4 bytes)</span>` : "–")}
+      ${fact("m1 → m3 on host", fmtMs(hs.hostMs))}
+      ${fact("Host cpu", hs.hostCpu != null ? `${hs.hostCpu} ms` : "–")}
+      ${fact("Time on robot", fmtMs(hs.robotMs))}
+      ${fact("Robot cpu", hs.robotCpu != null ? `${hs.robotCpu} ms` : "–")}
+      ${fact("Resends", `${resends(hs)}${hs.tx ? ` (robot tx ${hs.tx})` : ""}`)}
+    </dl>
+    ${hs.derived ? `<p class="muted seq-fine">${T.secretsNote}</p>` : ""}`;
+}
+
+/* Live: rebuilt when the robot's latest handshake changes, then steps are appended as they become due. */
+function renderSequence(panel, r, now) {
+  const T = APP.text.seq;
+  const hs = r.hs[r.hs.length - 1];
+  const id = `${S.mode}|${r.dev}|${hs ? `${hs.s}|${hs.t0}` : "none"}`;
+  if (panel.dataset.hs !== id) {
+    panel.dataset.hs = id;
+    panel._html = null;
+    panel.innerHTML = `
+      ${S.mode === "demo" ? `<div class="seq-demo">${T.demo}</div>` : ""}
+      <p class="muted seq-fine">${T.follow}${hs ? ` Session ${esc(hs.s)}.` : ""}</p>
+      <div class="seq">
+        <div class="seq-heads">
+          <div><b>${T.robot}</b><span>${T.robotSub}</span></div>
+          <div><b>${T.server}</b><span>${T.serverSub}</span></div>
+        </div>
+        <div class="seq-body" id="seq-body">${hs ? "" : `<p class="seq-none">${T.none}</p>`}</div>
+      </div>
+      <div id="seq-res"></div>`;
+    panel._shown = 0;
+  }
+  if (!hs) return;
+  const list = $("seq-body");
+  const t0 = hs.steps.length ? hs.steps[0].t : hs.t0;
+  let added = null;
+  while (panel._shown < hs.steps.length) {
+    const step = hs.steps[panel._shown];
+    if (step.showAt > now) { clearTimeout(S.seqTimer); S.seqTimer = setTimeout(render, step.showAt - now + 5); break; }
+    list.insertAdjacentHTML("beforeend", stepHtml(step, t0, now));
+    added = list.lastElementChild;
+    panel._shown++;
+  }
+  // the result shows once every arrow is drawn
+  const res = $("seq-res");
+  if (panel._shown >= hs.steps.length) setHtml(res, resultsHtml(r, hs));
+  if (added && hs.steps[panel._shown - 1].showAt && S.view === "sequence") added.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+/* ------------------------------------------------------------------ Sequence view
+ * Replaces the swarm stage. Shows one robot: the one in the URL hash, else the robot of the most recent
+ * handshake, else the first known. The picker switches robot; the hash follows (#sequence-<dev>). */
+function latestDev() {
+  let best = null, bt = -1;
+  for (const r of S.robots.values()) {
+    const hs = r.hs[r.hs.length - 1];
+    const t = hs ? (hs.t1 || hs.t0 || 0) : -1;
+    if (t > bt) { bt = t; best = r.dev; }
+  }
+  return best || S.order[0] || null;
+}
+
+function seqRobot() {
+  if (S.seqDev && S.robots.has(S.seqDev)) return S.robots.get(S.seqDev);
+  const d = latestDev();
+  return d ? S.robots.get(d) : null;
+}
+
+function renderSeqView(now) {
+  const r = seqRobot();
+  if (r && !S.seqDev) { S.seqDev = r.dev; writeHash(); } // pin the default, so "Run all" does not switch robots
+  const dot = (d) => APP.led[robotState(S.robots.get(d), now).led];
+  setHtml($("seq-pick"), S.order.length
+    ? S.order.map((d) => `<button data-dev="${d}" aria-pressed="${r && r.dev === d}"><i style="background:${dot(d)}"></i>${d}</button>`).join("")
+    : `<span class="muted">${APP.text.seq.pickWait}</span>`);
+  const run = $("seq-run");
+  if (r) setRun(run, r, now); else { run.disabled = true; run.textContent = APP.text.run; }
+  if (r) renderSequence($("seq-panel"), r, now);
+  else setHtml($("seq-panel"), `<p class="seq-none">${APP.text.empty[S.mode]}</p>`);
+}
+
+function setView(view, dev) {
+  S.view = view === "sequence" ? "sequence" : "swarm";
+  if (S.view === "sequence") S.seqDev = dev || S.seqDev || latestDev();
+  document.body.dataset.view = S.view;
+  $("view-swarm").setAttribute("aria-pressed", S.view === "swarm");
+  $("view-seq").setAttribute("aria-pressed", S.view === "sequence");
+  writeHash();
+  if (S.view === "swarm") layout(); else render();
+}
+
+function writeHash() {
+  const h = S.view === "sequence" ? `#sequence${S.seqDev ? `-${S.seqDev}` : ""}` : "";
+  if (location.hash !== h) history.replaceState(null, "", h || location.pathname + location.search);
+}
+
+function readHash() {
+  const m = /^#(swarm|sequence)(?:-([0-9A-Fa-f]{16}))?$/.exec(location.hash);
+  if (!m) return;
+  if (m[1] === "sequence") S.seqDev = m[2] ? m[2].toUpperCase() : null;
+  setView(m[1], S.seqDev);
 }
 
 /* ------------------------------------------------------------------ Run buttons */
@@ -664,8 +979,16 @@ async function connectBroker() {
     if (S.mode !== "live") return;
     S.swarms.add(swarm);
     if (kind === "robots") return handleRobots(swarm, msg);
+    if (kind === "seq") return handleSeq(swarm, msg);
     handle(msg, kind === "last", swarm);
   });
+}
+
+/* Retained .../seq/<dev>: every event of the robot's last handshake, for a page opened afterwards.
+ * Replayed as seed events; steps already drawn live are skipped (addStep keys). */
+function handleSeq(swarm, msg) {
+  if (!msg || !Array.isArray(msg.events)) return;
+  for (const e of msg.events.slice(0, 60)) handle(e, true, swarm);
 }
 
 function handleRobots(swarm, msg) {
@@ -699,25 +1022,29 @@ function demoRobot(dev, delay) {
     const lost = Math.random() < D.m2LossRate;
     const fail = !lost && Math.random() < D.failRate;
     const robotCpu = Math.round(rnd(398, 408));
-    const key = Array.from({ length: 4 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
+    // DEMO sample bytes (APP.demo.sample), framed with this simulated session byte
+    const X = D.sample;
+    const fr = (kind, body) => `ed0${kind}${s.toLowerCase()}${body}`;
+    const nonce = s;
     let t = 0;
-    emit({ ev: "trigger", nonce: s, all: false });
-    demoAt((t += 300), () => emit({ s, run, ev: "robot_trigger", nonce: s }));
-    demoAt((t += 120), () => emit({ s, ev: "m1", size: D.sizes[0] }));
-    demoAt((t += 4), () => emit({ s, ev: "m2", size: D.sizes[1], cpu_ms: hostCpu1 }));
+    emit({ ev: "trigger", nonce, all: false, dir: "down", frame: `ed10${nonce.toLowerCase()}` });
+    demoAt((t += 300), () => emit({ s, run, ev: "robot_trigger", nonce }));
+    demoAt((t += 120), () => emit({ s, ev: "m1", size: D.sizes[0], dir: "up", frame: fr(1, X.m1) }));
+    demoAt((t += 4), () => emit({ s, ev: "m2", size: D.sizes[1], cpu_ms: hostCpu1, dir: "down", frame: fr(2, X.m2) }));
     if (lost) {
       demoAt((t += 3000), () => emit({ s, run, ev: "robot_resend", msg: 1, n: 2, of: 4 }));
-      demoAt((t += 260), () => emit({ s, ev: "resend", msg: 1, n: 2, size: D.sizes[0] }));
+      demoAt((t += 260), () => emit({ s, ev: "resend", msg: 1, n: 2, size: D.sizes[0], frame: fr(1, X.m1), reply: fr(2, X.m2) }));
     }
     const m3 = (t += Math.round(rnd(860, 940)));
-    demoAt(m3, () => emit({ s, ev: "m3", size: D.sizes[2] }));
+    demoAt(m3, () => emit({ s, ev: "m3", size: D.sizes[2], dir: "up", frame: fr(3, X.m3) }));
     const hostMs = m3 - 420 - (lost ? 3264 : 0);
     if (fail) {
-      demoAt((t += 2), () => emit({ s, ev: "fail", reason: "message_3 rejected", at: 3 }));
+      demoAt((t += 2), () => emit({ s, ev: "fail", reason: "message_3 rejected", at: 3, dir: "down", frame: `ed0f${s.toLowerCase()}03` }));
       demoAt((t += 520), () => emit({ s, run, ev: "robot_fail", reason: "host error 3" }));
     } else {
-      demoAt((t += 2), () => emit({ s, ev: "m4", size: D.sizes[3] }));
-      demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: hostMs, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key, kid: dev, pk: dev.slice(0, 8).toLowerCase(), bind: "ok" }));
+      const key = X.key;
+      demoAt((t += 2), () => emit({ s, ev: "m4", size: D.sizes[3], dir: "down", frame: fr(4, X.m4) }));
+      demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: hostMs, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key, kid: dev, pk: dev.slice(0, 8).toLowerCase(), bind: "ok", prk_out: X.prk_out, oscore_secret: X.oscore_secret, oscore_salt: X.oscore_salt }));
       const robotT = Math.round(m3 + rnd(480, 600));
       demoAt((t += Math.round(rnd(500, 600))), () => emit({ s, run, ev: "robot_ok", sizes: D.sizes, tx: lost ? "2/1" : "1/1", t_ms: robotT, cpu_ms: robotCpu, key }));
     }
@@ -760,10 +1087,11 @@ function setMode(mode) {
   $("mode-live").setAttribute("aria-pressed", mode === "live");
   $("mode-demo").setAttribute("aria-pressed", mode === "demo");
   stopDemo();
+  S.seqDev = null; // other robots: the Sequence view picks its default again
   resetSwarm();
   const c = S.client;
   if (mode === "demo") {
-    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/last/+", "dotbot-lake/+/robots"]);
+    if (c && c.connected) c.unsubscribe(APP.broker.topics.filter((t) => !t.endsWith("/responder")));
     startDemo();
   } else if (c && c.connected) {
     c.unsubscribe(APP.broker.topics, () => c.subscribe(APP.broker.topics)); // resubscribe: retained "last" again
@@ -797,6 +1125,14 @@ function boot() {
   $("layout-grid").onclick = () => setLayout("grid");
   $("layout-map").onclick = () => setLayout("map");
   $("run-all").onclick = runAll;
+  $("view-swarm").onclick = () => setView("swarm");
+  $("view-seq").onclick = () => setView("sequence");
+  $("seq-pick").onclick = (e) => {
+    const b = e.target.closest("button[data-dev]");
+    if (b) { S.seqDev = b.dataset.dev; writeHash(); render(); }
+  };
+  $("seq-run").onclick = () => { const r = seqRobot(); if (r) runHandshake(r.dev); };
+  window.addEventListener("hashchange", readHash);
   $("sheet-bg").onclick = closeSheet;
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.selected) closeSheet(); });
   $("feed").onclick = (e) => { const li = e.target.closest("li[data-dev]"); if (li) select(li.dataset.dev); };
@@ -806,5 +1142,6 @@ function boot() {
   setInterval(render, 1000);
   if (typeof mqtt !== "undefined") connectBroker(); else { S.broker = "off"; render(); }
   if (new URLSearchParams(location.search).has("demo")) setMode("demo");
+  readHash();
 }
 boot();

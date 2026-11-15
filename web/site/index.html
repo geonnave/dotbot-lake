@@ -29,7 +29,11 @@
       <button id="mode-live" aria-pressed="true">Live</button>
       <button id="mode-demo" aria-pressed="false">Replay demo</button>
     </div>
-    <div class="seg" role="group" aria-label="Layout">
+    <div class="seg" role="group" aria-label="View">
+      <button id="view-swarm" aria-pressed="true">Swarm</button>
+      <button id="view-seq" aria-pressed="false">Sequence</button>
+    </div>
+    <div class="seg swarm-only" role="group" aria-label="Layout">
       <button id="layout-grid" aria-pressed="true">Grid</button>
       <button id="layout-map" aria-pressed="false" disabled title="Needs robot positions (LH2)">Map</button>
     </div>
@@ -57,6 +61,14 @@
       </div>
     </div>
     <div class="empty" id="empty"></div>
+  </section>
+
+  <section class="seqview" id="seqview" aria-label="LAKE handshake sequence">
+    <div class="seq-top">
+      <div class="seq-pick" id="seq-pick" role="group" aria-label="Robot"></div>
+      <button class="run" id="seq-run"></button>
+    </div>
+    <div id="seq-panel"></div>
   </section>
 
   <div class="legend" id="legend"></div>

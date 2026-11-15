@@ -25,6 +25,7 @@
   --idle: var(--s-Inactive);
   --msg-up: var(--s-Bootloader);
   --msg-down: #a78bfa;
+  --run: #c084fc; /* handshake running: the robot LED is purple (lakers-initiator 6f33195) */
 
   --font-ui: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -42,6 +43,7 @@
     --hairline: rgba(0, 0, 0, 0.07);
     --tyre: #5a6270;
     --link: rgba(91, 101, 119, 0.3);
+    --run: #9333ea;
     color-scheme: light;
   }
 }
@@ -56,6 +58,7 @@
   --hairline: rgba(0, 0, 0, 0.07);
   --tyre: #5a6270;
   --link: rgba(91, 101, 119, 0.3);
+  --run: #9333ea;
   color-scheme: light;
 }
 
@@ -160,7 +163,7 @@ body[data-mode="demo"] .demo-banner { display: block; }
 .bot .ring {
   position: absolute; inset: -6%; border-radius: 50%; border: 2px solid transparent; pointer-events: none;
 }
-.bot[data-state="running"] .ring { border-color: color-mix(in srgb, var(--warn) 55%, transparent); animation: ripple 1.4s ease-out infinite; }
+.bot[data-state="running"] .ring { border-color: color-mix(in srgb, var(--run) 55%, transparent); animation: ripple 1.4s ease-out infinite; }
 .bot[data-state="running"] .glyph svg { animation: breathe 1.4s ease-in-out infinite; }
 .bot.burst-ok .ring { animation: burst 0.9s ease-out; border-color: var(--ok); }
 .bot.burst-fail .glyph { animation: shake 0.45s ease-in-out; }
@@ -174,7 +177,7 @@ body[data-mode="demo"] .demo-banner { display: block; }
 .bot .sub b { font-weight: 600; }
 .bot .sub b.ok { color: var(--ok); }
 .bot .sub b.fail { color: var(--err); }
-.bot .sub b.running { color: var(--warn); }
+.bot .sub b.running { color: var(--run); }
 
 @keyframes breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.035); } }
 @keyframes ripple { 0% { transform: scale(0.85); opacity: 0.9; } 100% { transform: scale(1.18); opacity: 0; } }
@@ -256,3 +259,118 @@ footer a { color: var(--accent); text-decoration: none; }
 /* LAKE is the protocol name now; EDHOC (RFC 9528) stays as the secondary label */
 .brand h1 small { font-size: 0.5em; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; margin-left: 2px; vertical-align: 0.35em; }
 #srv-name small { font-size: 0.7em; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
+
+/* ---------------------------------------------------------------- views: Swarm | Sequence */
+.seqview { display: none; margin-top: 12px; }
+body[data-view="sequence"] .seqview { display: block; }
+body[data-view="sequence"] .stage,
+body[data-view="sequence"] .legend,
+body[data-view="sequence"] .swarm-only { display: none; }
+.seq-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.seq-pick { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.seq-pick button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--hairline); font: 500 12px var(--font-mono); color: var(--muted);
+}
+.seq-pick button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--elevated); }
+.seq-pick button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seq-pick i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+.seq-link { display: block; margin-top: 10px; font-size: 12.5px; color: var(--accent); text-decoration: none; }
+.seq-link:hover { text-decoration: underline; }
+#seq-panel { background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; padding: 4px 12px 14px; margin-top: 10px; min-width: 0; }
+
+/* ---------------------------------------------------------------- Sequence view: two lifelines, one arrow per frame */
+.seq-demo {
+  margin-top: 12px; padding: 7px 10px; border-radius: 8px; font-size: 12px;
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface)); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.seq-demo b { color: var(--warn); letter-spacing: 0.06em; }
+.seq-fine { font-size: 11.5px; margin: 8px 0 0; }
+.seq { --life: 7px; margin-top: 10px; min-width: 0; }
+.seq-heads { display: flex; justify-content: space-between; gap: 10px; position: sticky; top: 0; z-index: 1; background: var(--surface); padding: 4px 0 6px; }
+.seq-heads > div {
+  display: flex; flex-direction: column; padding: 5px 9px; border-radius: 8px; background: var(--elevated);
+  border: 1px solid var(--hairline); min-width: 0;
+}
+.seq-heads > div:last-child { text-align: right; }
+.seq-heads b { font-size: 12.5px; }
+.seq-heads span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.seq-body {
+  position: relative; padding: 4px 0 10px; min-height: 60px;
+  /* the two lifelines */
+  background:
+    linear-gradient(var(--grid), var(--grid)) var(--life) 0 / 2px 100% no-repeat,
+    linear-gradient(var(--grid), var(--grid)) calc(100% - var(--life)) 0 / 2px 100% no-repeat;
+}
+.seq-none { margin: 0; padding: 18px 26px; color: var(--muted); font-size: 12.5px; text-align: center; }
+.seq-msg { position: relative; margin: 10px 0 0; padding: 0 calc(var(--life) + 9px); --c: var(--msg-up); }
+.seq-msg.down { --c: var(--msg-down); }
+.seq-msg.t-resend { --c: var(--warn); }
+.seq-msg.t-fail { --c: var(--err); }
+.seq-msg.t-trigger { --c: #3b82f6; }
+.seq-msg .arrow {
+  position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;
+  margin: 0 calc(-9px - 1px); padding: 0 12px 7px; font-size: 12px;
+}
+.seq-msg .arrow::before { /* the shaft */
+  content: ""; position: absolute; left: 1px; right: 1px; bottom: 0; height: 2px; background: var(--c); border-radius: 1px;
+  transform-origin: left center;
+}
+.seq-msg.down .arrow::before { transform-origin: right center; }
+.seq-msg .arrow::after { /* the head */
+  content: ""; position: absolute; bottom: -4px; right: -1px; border: 5px solid transparent; border-left: 8px solid var(--c); border-right: 0;
+}
+.seq-msg.down .arrow::after { right: auto; left: -1px; border-left: 0; border-right: 8px solid var(--c); }
+.seq-msg.down .arrow { flex-direction: row-reverse; }
+.seq-msg .lbl { font: 600 12.5px var(--font-mono); color: var(--c); }
+.seq-msg .lbl small { font: 500 11px var(--font-ui); color: var(--muted); }
+.seq-msg .lbl .rs { font: 600 10px var(--font-ui); font-style: normal; text-transform: uppercase; letter-spacing: 0.05em; color: var(--warn); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-left: 3px; vertical-align: 1px; }
+.seq-msg .when { font: 11px var(--font-mono); color: var(--muted); white-space: nowrap; }
+.seq-msg .bytes {
+  margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--canvas); border: 1px solid var(--hairline);
+  border-left: 3px solid var(--c); display: grid; gap: 5px; min-width: 0;
+}
+.seq-msg.down .bytes { border-left-width: 1px; border-right: 3px solid var(--c); }
+.fld { min-width: 0; }
+.fld.sub { padding-left: 10px; border-left: 1px dashed var(--grid); }
+.fld .fk { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 11px; }
+.fld .fk b { font: 600 11px var(--font-mono); letter-spacing: 0.02em; }
+.fld .fk span { color: var(--muted); }
+.fld code, .seq-res code {
+  display: block; font: 11.5px/1.5 var(--font-mono); color: var(--text); white-space: normal; overflow-wrap: anywhere; word-break: break-word;
+}
+.fld code i { font-style: normal; color: var(--muted); }
+.fld.hdr .fk b { color: var(--muted); }
+.fld.hdr code { color: var(--muted); }
+.seq-note {
+  margin: 8px calc(var(--life) + 9px) 0 calc(var(--life) + 9px); font-size: 11.5px; color: var(--muted);
+  padding: 3px 8px; border-left: 2px solid var(--grid); position: relative; overflow-wrap: anywhere;
+}
+.seq-note span { font: 600 10px var(--font-ui); text-transform: uppercase; letter-spacing: 0.05em; margin-right: 4px; }
+.seq-note em { font: normal 11px var(--font-mono); float: right; margin-left: 8px; }
+.seq-note.warn { color: var(--warn); border-left-color: var(--warn); }
+#seq-res h3 { font-size: 12px; font-weight: 600; margin: 16px 0 0; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#seq-res h3 .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; letter-spacing: 0; }
+.seq-res { margin-top: 8px; }
+.seq-res dd { min-width: 0; }
+
+/* live: the shaft grows from the sender, then the bytes appear */
+.seq-msg.new .arrow::before { animation: seqShaft 0.45s ease-out both; }
+.seq-msg.new .arrow::after, .seq-msg.new .lbl, .seq-msg.new .when { animation: seqFade 0.25s 0.35s ease-out both; }
+.seq-msg.new .bytes { animation: seqFade 0.35s 0.4s ease-out both; }
+@keyframes seqShaft { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes seqFade { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+
+/* desktop: lifelines far apart, field name beside its bytes so a 32-byte key fits on one line */
+@media (min-width: 760px) {
+  .seq { --life: 24px; }
+  .seq-heads > div { min-width: 160px; }
+  .seq-msg { padding: 0 calc(var(--life) + 18px); }
+  .seq-msg .arrow { margin: 0 calc(-18px - 1px); padding: 0 22px 8px; }
+  .seq-msg .bytes { padding: 8px 12px; gap: 6px; }
+  .fld { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+  .fld .fk { flex-direction: column; gap: 0; }
+  .fld.sub { padding-left: 14px; }
+  .fld code { font-size: 12px; }
+  .seq-note { margin-left: calc(var(--life) + 18px); margin-right: calc(var(--life) + 18px); }
+}
