@@ -169,6 +169,24 @@ ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterward
 raw frames of every message (`host/events.py`). The derived secrets go out only with `--publish-secrets`;
 `-v` prints them locally.
 
+### Taking turns (shared lock)
+
+So a room can share the robots, the page and the responder keep a turn lock (`host/turnlock.py`). Each page
+picks a random client id and an anonymous name ("Otter 42"), says `{"cmd": "hello", "cid", "name"}` on
+`dotbot-lake/<swarm>/cmd` when it connects and every 30 s, and leaves an MQTT will `{"cmd": "bye", "cid"}`
+there (keepalive 5 s, so a dropped phone leaves in about 5 to 8 s; a viewer silent for 75 s is dropped
+anyway). The responder publishes the retained state on `dotbot-lake/<swarm>/lock`
+(`{viewers, holder: {cid, name, expires}, queue: [{cid, name}]}`).
+
+- One viewer: free mode, no lock, the buttons and dragging work as before.
+- Two or more: "Grab the lock" takes it if free, else joins the queue. The holder gets one action (one Run,
+  one Run all, or one map drag, counted on the drop); after it, or 20 s without one, the lock passes to the
+  next in the queue. Commands from anyone else are dropped and the sender gets "not your turn"
+  (`dotbot-lake/<swarm>/lockev`).
+
+The page is public with no login, so a client id can be spoofed: the lock is a courtesy for a demo, not access
+control. The responder's rate limits (above, and for setpos) stay the real protection.
+
 ### Sequence view
 
 The page's "Swarm | Sequence" switch replaces the swarm with a sequence diagram of one robot's latest
