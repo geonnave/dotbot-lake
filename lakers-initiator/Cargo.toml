@@ -14,6 +14,7 @@ cortex-m = { workspace = true }
 cortex-m-rt = { workspace = true, features = ["device"] }
 panic-halt = "1.0"
 swarmit-nsc = { path = "../swarmit-nsc" }
+device-identity = { path = "../device-identity" }
 
 # Same lakers setup as lakers-selftest (see its Cargo.toml for the reasons).
 lakers = { path = "../lakers/lib", default-features = false }
