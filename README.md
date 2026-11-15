@@ -88,15 +88,18 @@ sends message_3 and the host confirms with message_4. Each EDHOC message rides i
 mari frame with a 3-byte header (`0xED`, message number, session byte), so both sides
 ignore unrelated traffic and stale replies. The robot resends message_1 or message_3
 when no reply comes within 3 s (up to 4 sends), and the host answers a resent message
-with the reply it already computed. The robot's RGB LED is yellow during a handshake,
-green on success and red on failure; it runs a new handshake every ~5 s.
+with the reply it already computed. The robot runs a handshake only when asked: it
+waits idle (LED blue) until the host sends it a trigger frame, which happens when
+someone presses "Run handshake" or "Run all" on the live page (or with
+`host/responder.py --auto SECONDS`). Its LED is yellow during the handshake, then
+green on success or red on failure until the next one.
 
 ```sh
 python host/test_offline.py                         # host logic vs a local lakers-python initiator
 cargo test -p device-identity --target x86_64-unknown-linux-gnu   # or your host triple
 dotbot swarm stop                                   # if another app is running
 dotbot swarm flash lakers-initiator.bin -y -s
-python host/responder.py -d <robot address>         # terminal 1 (no -d: any robot)
+python host/responder.py --auto 10 -d <robot address>   # terminal 1 (no -d: any robot)
 dotbot swarm monitor                                # terminal 2
 ```
 
@@ -105,6 +108,7 @@ from the same config files (`--conn` and `--swarm-id` override them). Expected o
 robot side (monitor) and host side:
 
 ```
+hs 1 s=A7: trigger 4C
 hs 1 s=A7: OK m1=37 m2=45 m3=28 m4=9 tx=1/1 t=<ms>ms cpu=<ms>ms key=8be685e2
 35DDE85B43ECA461 s=A7: OK m1=37 m2=45 m3=28 m4=9 m1->m3 <ms> ms (host cpu <ms> ms, resent m1 x0) key=8be685e2 kid=35DDE85B43ECA461 pk=54f06044 bind=ok
 ```
@@ -137,7 +141,9 @@ robot still running a build without per-device identity.
 https://dotbot-lake.fedrecheski.com shows the swarm live: one DotBot drawing per robot seen, its LED colour
 (off, yellow during a handshake, green on OK, red on failure), messages 1 to 4 travelling between the robot
 and the server with their sizes, swarm stats, and per-robot details (time, robot and host cpu, key
-fingerprint, resends, history). "Replay demo" plays 5 simulated robots, for showing it without hardware.
+fingerprint, resends, identity, history). The robots wait idle until someone presses "Run handshake" (in a
+robot's details) or "Run all"; the buttons are open to every visitor and the server rate-limits them. "Replay
+demo" plays 5 simulated robots, for showing it without hardware.
 
 The responder runs on the deploy server (`server/`, a systemd service there), so a Mac only needs the
 gateway bridge. On the Mac, with the gateway DK on USB:
@@ -150,7 +156,7 @@ dotbot run gateway -p <serial port of the DK> -m mqtts://mqtt.fedrecheski.com:88
 `dotbot swarm`). Flash and start the robot as above; the server answers every robot of swarm A001.
 
 To run the responder on your own computer instead, stop the server's first (only one responder per
-swarm), then start yours with `--publish` so the page still updates:
+swarm), then start yours with `--publish` so the page still updates and its Run buttons still work:
 
 ```sh
 ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'

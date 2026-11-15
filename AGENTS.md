@@ -131,16 +131,27 @@ Refs are to the swarmit 0.12.0 tree and the installed Python packages.
 ## Phase 2: lakers-initiator and host/responder.py
 
 - Frame, both directions, as the whole mari payload: `[0xED, kind, session, msg]`.
-  `kind` 1-4 = message_1-4, 0x0F = error (one code byte). `session` is a robot-chosen
-  byte, new for every handshake. 0xED is outside every first byte the network core
+  `kind` 1-4 = message_1-4, 0x0F = error (one code byte), 0x10 = trigger (host to
+  robot, `[0xED, 0x10, nonce]`: run one handshake now). `session` is a robot-chosen
+  byte, new for every handshake; in a trigger the same byte is a host-chosen nonce. 0xED is outside every first byte the network core
   claims. Defined in `lakers-initiator/src/frame.rs` and `host/edhoc_frame.py`; keep
   them in sync.
-- Robot: waits until joined, then message_1, wait 3 s for message_2, resend up to 4
-  times; message_3, same for message_4; log the result; pause 5 s; repeat. message_4
-  is kept: it is the host's key confirmation and the only acknowledgement of
-  message_3. LED (plain GPIO on the RGB pins P0.22 red, P0.23 green, P1.05 blue,
-  which the bootloader leaves non-secure): yellow running, green OK, red failed, off
-  while not joined.
+- Robot: waits until joined, logs its boot and `identity:` lines once, then waits
+  idle for a trigger (keep_alive keeps running). A trigger whose nonce equals the last
+  one it acted on is ignored, and so is one that arrives during a handshake (the RX
+  queue is drained afterwards). On a trigger: log `hs N s=XX: trigger NN`,
+  message_1, wait 3 s for message_2, resend up to 4 times; message_3, same for
+  message_4; log the result. message_4 is kept: it is the host's key confirmation and
+  the only acknowledgement of message_3. LED (plain GPIO on the RGB pins P0.22 red,
+  P0.23 green, P1.05 blue, which the bootloader leaves non-secure): off while not
+  joined, blue idle before the first handshake, yellow running, then green OK or red
+  failed, held until the next trigger.
+- Triggers: `edhoc_frame.Triggers` turns a page command (`dotbot-lake/<swarm>/cmd`,
+  `{"cmd": "handshake", "target": "<dev>" | "all"}`) into trigger frames: unicast, or
+  for "all" a mari broadcast plus a unicast copy to every known robot, all with the
+  same nonce (so a robot runs once). Rate limits, since the page's buttons are open to
+  everyone: 1 per robot per 2 s, 1 "all" per 5 s, 10 commands per 10 s. Without the
+  page, `responder.py --auto SECONDS` triggers every known robot (or `-d`) itself.
 - Host: answers each message_1 / message_3 unicast to the sender, caches message_2 /
   message_4 per (robot, session) so a retransmission gets the same reply.
 - Both sides report `key=` = the first 4 bytes of SHA-256(OSCORE master secret ||
@@ -174,6 +185,10 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   swarm_id in lower case. `events.clean()` keeps a closed list of keys; never add the PRK_out, the OSCORE
   master secret or the salt, and keep `key` at 4 bytes. `x`, `y` (LH2 metres) are allowed for the map.
 - Secrets are printed only with `-v`.
+- The responder also reads `.../cmd` (Run commands, above), publishes `trigger` and the robots'
+  `robot_trigger` / `robot_id` lines as events, retains `.../last/<dev>` (every robot's last result,
+  for a page that opens later) and `.../robots` (the robots it knows: in the gateway's node list or
+  heard within 120 s, with kid, pk and derive_ms from their `identity:` line).
 - Credentials for a robot come from `responder_credentials(src, id_cred_i)` in `edhoc_frame.py`, which
   resolves the per-device identity (`host/identity.py`, next section). The `ok` event, and a `fail` at
   message_3, carry the identity: `kid`, `pk` (4-byte public key fingerprint) and `bind` (`ok` = kid equals
@@ -184,8 +199,10 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   `DOTBOT_MQTT_PASS` are given (the server has no pydotbot: it pulls pygame, which has no aarch64 wheel
   for the server's Python 3.14). `server/requirements.txt` pins what it needs instead.
 - The backend: geo-apps `infra/` runs `server/start` as `app-worker@dotbot-lake` on the deploy VPS (MQTT
-  user `lake-responder`, config in `/srv/apps-data/dotbot-lake/worker.env` there, swarm A001). geo-apps
-  `infra/RUNBOOK.md`, sections "App workers" and "dotbot-lake". Deploy from geo-apps:
+  user `dotbot`, config in `/srv/apps-data/dotbot-lake/worker.env` there, swarm A001). geo-apps
+  `infra/RUNBOOK.md`, sections "App workers" and "dotbot-lake". The broker has exactly two users:
+  `dotbot` (Geo's login; the backend uses it too) and `lake-web` (the page: read `dotbot-lake/#`,
+  write `dotbot-lake/+/cmd`). Deploy from geo-apps:
   `infra/deploy.sh dotbot-lake --prod` (page + backend) or `--worker` (backend only).
 - Only one responder may answer a swarm: stop the backend before running `host/responder.py` against
   the same swarm (`ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'`).
@@ -227,10 +244,11 @@ address it comes from.
   source address of the frame (`header.source`). The kid and the address are
   compared as the same 64-bit integer: the robot reads it from the
   `swarmit_read_device_id` veneer (app-core FICR), the host gets it from the mari
-  header, which the network core fills with its own FICR device id. That the two
-  FICRs hold the same value is not verified yet; the robot's `identity:` log line
-  and the monitor's node address show it on the first run. `--no-bind` skips the
-  check (debug).
+  header, which the network core fills with its own FICR device id. Checked on
+  hardware (15 Nov 2026, robots 35DDE85B43ECA461 and 58C2998D93247C0C): the two are
+  equal, and the host answers with `bind=ok`. `--no-bind` skips the check (debug).
+- **Measured** (15 Nov 2026, 2 robots): identity derived at boot in 96 ms on both;
+  message_3 28 B; pk `54f06044` and `76f1fc95`.
 - **Legacy.** The shared test CRED_I (kid `0x2B`) is accepted only with
   `host/responder.py --legacy-cred`, so a robot still running the main-branch
   `lakers-initiator` (before the identity) can be answered. It is not bound to an address.
@@ -271,6 +289,9 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 ## Next steps
 
 - Phase 2 works on hardware (15 Nov 2026, robot 35DDE85B43ECA461, responder on the deploy server).
+- Per-device identity and Run-triggered handshakes work on hardware (15 Nov 2026, robots
+  35DDE85B43ECA461 and 58C2998D93247C0C). The backend still runs with `--legacy-cred` for robots on
+  an older image; drop it from `RESPONDER_ARGS` once none is left.
 - Robot positions on the live page.
 
 ## Rules

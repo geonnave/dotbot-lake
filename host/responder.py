@@ -13,12 +13,16 @@ robot that sent it.
     python host/responder.py -d 35DDE85B43ECA461   # one robot
     python host/responder.py --publish             # also publish live events
                                                    # for the web view (events.py)
+                                                   # and take its Run commands
+    python host/responder.py --auto 10             # trigger every robot each 10 s
     python host/responder.py --legacy-cred         # also accept robots still on
                                                    # the shared test CRED_I
 
-It does not touch the robot's state: start the app with `dotbot swarm start`
-(or flash with -s) and watch `dotbot swarm monitor` in another terminal for
-the robot's side of each handshake.
+The robots run a handshake only when triggered: a Run command from the live
+page (dotbot-lake/<swarm>/cmd, with --publish) or --auto. It does not touch
+the robots' state otherwise: start the app with `dotbot swarm start` (or flash
+with -s) and watch `dotbot swarm monitor` in another terminal for the robot's
+side of each handshake.
 """
 
 from __future__ import annotations
@@ -205,6 +209,12 @@ def main():
         help="publish live events (no secrets) to dotbot-lake/<swarm_id>/... on the broker",
     )
     parser.add_argument(
+        "--auto",
+        type=float,
+        metavar="SECONDS",
+        help="trigger a handshake on every known robot this often (without the live page's Run buttons)",
+    )
+    parser.add_argument(
         "--legacy-cred",
         action="store_true",
         help="also accept the shared test CRED_I (pre-identity lakers-initiator), not address-bound",
@@ -266,8 +276,9 @@ def main():
             return
         for dst, frame in frames:
             send(dst, frame)
-        for event in events:
-            publisher.publish(event)
+        if publisher is not None:
+            for event in events:
+                publisher.publish(event)
 
     def on_log(src: int, line: str):
         if device is not None and src != device:
@@ -291,14 +302,21 @@ def main():
             send(src, reply)
 
     mari, send = open_mari(
-        cfg, user, password, on_frame, on_log if publisher else None, on_seen if publisher else None
+        cfg, user, password, on_frame, on_log if publisher else None, on_seen
     )
     who = f"{device:016X}" if device is not None else "any robot"
     print(f"EDHOC responder ready, waiting for message_1 from {who} (Ctrl-C to stop)")
+    next_auto = time.monotonic() + (args.auto or 0)
     try:
         while True:
             time.sleep(1)
             mari.update()
+            if args.auto and time.monotonic() >= next_auto:
+                next_auto = time.monotonic() + args.auto
+                for node in getattr(mari, "nodes", []):
+                    on_seen(node.address)
+                target = f"{device:016X}" if device is not None else "all"
+                on_command({"cmd": "handshake", "target": target})
             if publisher is not None:
                 for node in getattr(mari, "nodes", []):
                     on_seen(node.address)
