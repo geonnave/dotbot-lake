@@ -11,6 +11,11 @@ checks that both sides derived the same PRK_out and the same OSCORE master secre
 salt, then reports the result, the message sizes and the handshake time over the swarm
 log channel.
 
+`lakers-initiator` (phase 2) runs a real two-party handshake: the robot is the EDHOC
+Initiator, a computer is the Responder (`host/responder.py`, with
+[lakers-python](https://pypi.org/project/lakers-python/)), and the EDHOC messages
+travel over the mari radio link through the swarmit gateway.
+
 This is a clean restart of the IETF 126 hackathon work in
 [lakers-dotbot](https://github.com/geonnave/lakers-dotbot), on current lakers and
 swarmit 0.12.0.
@@ -20,9 +25,11 @@ swarmit 0.12.0.
 | Path | What it is |
 |---|---|
 | `lakers-selftest/` | The sandbox app: initiator + responder loopback. |
+| `lakers-initiator/` | The sandbox app: EDHOC initiator, talking to a host responder over mari. |
+| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `test_offline.py`. |
 | `swarmit-nsc/` | Rust bindings to the swarmit non-secure-callable (NSC) veneers, plus the vendored import library `cmse_veneers.o` (swarmit 0.12.0). |
 | `lakers/` | Git submodule, lake-rs/lakers pinned to `cac9ef7`. |
-| `scripts/build.sh` | Build + objcopy to `lakers-selftest.bin`. |
+| `scripts/build.sh` | Build + objcopy to `<crate>.bin` (default `lakers-selftest`). |
 | `scripts/verify-veneers.sh` | Check `cmse_veneers.o` against a swarmit bootloader release. |
 | `dotbot.toml.example` | Swarm config template (copy to `dotbot.toml`). |
 
@@ -34,6 +41,7 @@ rustup target add thumbv8m.main-none-eabihf   # toolchain 1.96.1 is pinned in ru
 rustup component add llvm-tools
 cargo install cargo-binutils                  # provides rust-objcopy
 ./scripts/build.sh                            # -> lakers-selftest.bin
+./scripts/build.sh lakers-initiator           # -> lakers-initiator.bin
 ```
 
 No SEGGER Embedded Studio and no arm-none-eabi-gcc are needed.
@@ -45,7 +53,7 @@ running the mari gateway firmware, and the `dotbot` CLI from
 [PyDotBot](https://pypi.org/project/pydotbot/) 0.34.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install pydotbot   # brings swarmit 0.12.0
+python3 -m venv .venv && .venv/bin/pip install pydotbot lakers-python   # brings swarmit 0.12.0
 . .venv/bin/activate
 cp dotbot.toml.example dotbot.toml                         # set conn + swarm_id
 
@@ -70,11 +78,39 @@ run 1: start
 edhoc 1: OK m1=<len> m2=<len> m3=<len> m4=<len> t=<ms>ms
 ```
 
+## Phase 2: robot initiator, host responder
+
+The robot sends message_1 over the radio, the host answers with message_2, the robot
+sends message_3 and the host confirms with message_4. Each EDHOC message rides in one
+mari frame with a 3-byte header (`0xED`, message number, session byte), so both sides
+ignore unrelated traffic and stale replies. The robot resends message_1 or message_3
+when no reply comes within 3 s (up to 4 sends), and the host answers a resent message
+with the reply it already computed. The robot's RGB LED is yellow during a handshake,
+green on success and red on failure; it runs a new handshake every ~5 s.
+
+```sh
+python host/test_offline.py                         # host logic vs a local lakers-python initiator
+dotbot swarm stop                                   # if another app is running
+dotbot swarm flash lakers-initiator.bin -y -s
+python host/responder.py -d <robot address>         # terminal 1 (no -d: any robot)
+dotbot swarm monitor                                # terminal 2
+```
+
+`host/responder.py` connects like `dotbot swarm`: it reads `conn` and `swarm_id`
+from the same config files (`--conn` and `--swarm-id` override them). Expected output,
+robot side (monitor) and host side:
+
+```
+hs 1 s=A7: OK m1=37 m2=45 m3=19 m4=9 tx=1/1 t=<ms>ms cpu=<ms>ms key=8be685e2
+35DDE85B43ECA461 s=A7: OK m1=37 m2=45 m3=19 m4=9 m1->m3 <ms> ms (host cpu <ms> ms, resent m1 x0) key=8be685e2
+```
+
+`key` is the first 4 bytes of SHA-256 of the OSCORE master secret and salt both
+sides derived: the two must match.
+
 ## Next steps
 
-1. Phase 2: an end-to-end handshake between a robot and a computer, with
-   [lakers-python](https://pypi.org/project/lakers-python/) on the host side and the
-   EDHOC messages carried over the swarm data channel.
+1. Validate phase 2 on hardware.
 2. A demo built on that.
 
 ## Credits

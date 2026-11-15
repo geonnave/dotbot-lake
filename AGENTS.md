@@ -10,6 +10,8 @@ wrong.
 ```
 dotbot-lake/
 ├── lakers-selftest/     sandbox app: EDHOC initiator + responder loopback in one image
+├── lakers-initiator/    sandbox app: EDHOC initiator, host responder over mari (phase 2)
+├── host/                responder.py (lakers-python responder), edhoc_frame.py, test_offline.py
 ├── swarmit-nsc/         extern "C" bindings + vendored NSC import library (cmse_veneers.o)
 ├── lakers/              git submodule, lake-rs/lakers pinned to cac9ef7 (main, 2026-11-13)
 ├── scripts/build.sh     cargo build -p <crate> --release + rust-objcopy -> <crate>.bin
@@ -24,23 +26,29 @@ dotbot-lake/
   target `thumbv8m.main-none-eabihf` and `llvm-tools`. No nightly is needed.
 - `rust-objcopy` comes from `cargo install cargo-binutils`; `arm-none-eabi-objcopy`
   is an equivalent fallback.
-- Host Python: `.venv` with `pip install pydotbot` (0.34.0). It pulls `swarmit`
-  0.12.0, which provides the `dotbot swarm ...` commands. pydotbot flashes the swarmit
-  firmware release whose tag equals the installed `swarmit` package version.
+- Host Python: `.venv` with `pip install pydotbot lakers-python` (0.34.0 and 0.6.2).
+  pydotbot pulls `swarmit` 0.12.0, which provides the `dotbot swarm ...` commands.
+  pydotbot flashes the swarmit firmware release whose tag equals the installed
+  `swarmit` package version.
 
 ## Build
 
 ```sh
 ./scripts/build.sh                      # -> lakers-selftest.bin (about 48 KB)
+./scripts/build.sh lakers-initiator     # -> lakers-initiator.bin (about 46 KB)
 ```
 
 - Always build with **`-p <crate>`** (the script does). A workspace-wide build can
   unify features and enable `cortex-m-rt/device`, which then demands a PAC interrupt
   table this no-PAC app does not have.
 - Each app crate's `build.rs` copies `memory.x`, writes an **empty `device.x`** (so
-  cortex-m-rt's `INCLUDE device.x` resolves; device IRQs fall through to
-  DefaultHandler) and passes `-Tlink.x`. Linker args live per crate, not in
-  `.cargo/config.toml`.
+  cortex-m-rt's `INCLUDE device.x` resolves) and passes `-Tlink.x`. Linker args live
+  per crate, not in `.cargo/config.toml`.
+- `lakers-selftest` uses no device interrupt (cortex-m-rt without `device`: all IRQs
+  go to DefaultHandler). `lakers-initiator` needs IPC_IRQn (42) for the downlink, so
+  it enables cortex-m-rt's `device` feature and defines `__INTERRUPTS` itself
+  (`src/rx.rs`, 69 entries, IPC at index 42). This is why a workspace-wide build
+  breaks `lakers-selftest`.
 
 ## Sandbox memory map and ABI (swarmit 0.12.0)
 
@@ -75,6 +83,78 @@ dotbot-lake/
 - **TIMER0** is non-secure in the sandbox (`0x4000F000`); the self-test runs it at
   1 MHz to time each handshake. The reported `t=` includes the trace log calls.
 
+## Data path between a sandbox app and the host (swarmit 0.12.0)
+
+Refs are to the swarmit 0.12.0 tree and the installed Python packages.
+
+- **Uplink.** `swarmit_send_raw_data(ptr, len)` (`device/bootloader/Source/cmse_implib.c:72`)
+  copies the bytes into `ipc_shared_data.tx_pdu` and asks the network core to send
+  them (`device/bootloader/Source/mari.c:36`). The network core sends them as the
+  mari payload with `next_proto = DOTBOT_APP` (0x11) while the app runs, and drops
+  them when the node has not joined (`device/network_core/Source/main.c:633-646`).
+  `swarmit_send_data_packet` is the same with a `[0x10, len]` header
+  (`cmse_implib.c:60`). On the host, the frame arrives as a marilib `NODE_DATA` event
+  (MQTT topic `/mari/<swarm_id>/to_cloud`, `marilib/marilib_cloud.py:201`), with
+  `header.source` = the robot address. **swarmit's own controller drops it**: it keeps
+  only `next_proto == SWARMIT_TESTBED` (`swarmit/testbed/adapter.py:220`), so
+  `dotbot swarm monitor` never shows app data. Read it with marilib directly, as
+  `host/responder.py` does.
+- **Downlink.** The host sends a mari frame to the robot address
+  (`MarilibCloud.send_frame`; the edge forwards it, re-labelled `next_proto` UNKNOWN,
+  `marilib/marilib_edge.py:214`). On the robot, the network core's `_handle_packet`
+  (`device/network_core/Source/main.c:118`) passes to the app every payload that is
+  not a swarmit control type (first byte 0x80-0x8F, 0xA3, or the metrics probe), is
+  for this node or broadcast, and arrives while the app runs; it copies it into
+  `ipc_shared_data.rx_pdu` and raises IPC channel 1, RADIO_RX (`main.c:663-675`).
+  The bootloader retargets IPC_IRQn to the non-secure world just before it jumps to
+  the app (`device/bootloader/Source/main.c:417`), so the app's own `IPC_IRQHandler`
+  runs and calls the `swarmit_ipc_isr(cb)` veneer, which clears the event and calls
+  `cb(rx_pdu.buffer, rx_pdu.length)` (`cmse_implib.c:79`). The swarmit C sample does
+  exactly this (`sample/Source/main.c:79`). `dotbot swarm message TEXT` uses the same
+  path with a `[0xA0, len, text]` payload. The callback runs in handler mode: copy
+  and return, no log or position veneer there.
+- One RX buffer only: the network core overwrites `rx_pdu` on the next frame, so the
+  callback must copy it out. `lakers-initiator` keeps a 4-slot queue.
+- The IPC handler only clears RADIO_RX. If the network core ever raised another IPC
+  channel the bootloader enabled (OTA, START, SOC_RESET, calibration) while the app
+  runs, the interrupt would stay pending and starve the app until WDT0 resets it. The
+  network core gates those on the app not running, so this should not happen.
+- Pace uplinks: at most one per `swarmit_get_min_tx_interval_us()` (the slotframe).
+  Log lines are uplinks too (the network core sends them as `SWRMT_MSG_LOG_EVENT`).
+
+## Phase 2: lakers-initiator and host/responder.py
+
+- Frame, both directions, as the whole mari payload: `[0xED, kind, session, msg]`.
+  `kind` 1-4 = message_1-4, 0x0F = error (one code byte). `session` is a robot-chosen
+  byte, new for every handshake. 0xED is outside every first byte the network core
+  claims. Defined in `lakers-initiator/src/frame.rs` and `host/edhoc_frame.py`; keep
+  them in sync.
+- Robot: waits until joined, then message_1, wait 3 s for message_2, resend up to 4
+  times; message_3, same for message_4; log the result; pause 5 s; repeat. message_4
+  is kept: it is the host's key confirmation and the only acknowledgement of
+  message_3. LED (plain GPIO on the RGB pins P0.22 red, P0.23 green, P1.05 blue,
+  which the bootloader leaves non-secure): yellow running, green OK, red failed, off
+  while not joined.
+- Host: answers each message_1 / message_3 unicast to the sender, caches message_2 /
+  message_4 per (robot, session) so a retransmission gets the same reply.
+- Both sides report `key=` = the first 4 bytes of SHA-256(OSCORE master secret ||
+  salt), so the robot log and the host output can be compared.
+- Credentials: the same RFC 9529-style CCS pair as `lakers-selftest`, by reference.
+- `host/test_offline.py` runs the host logic against a lakers-python Initiator, no
+  radio. It does not exercise the Rust initiator; that interop (lakers `cac9ef7` vs
+  lakers-python 0.6.2) was checked once with a throwaway native harness.
+
+Checks after a build:
+
+```sh
+xxd -l 8 lakers-initiator.bin            # MSP 0x20040000, reset 0x1xxxx odd
+xxd -s 0xE8 -l 4 lakers-initiator.bin    # IRQ 42 (IPC) = address of IPC, odd
+rust-nm target/thumbv8m.main-none-eabihf/release/lakers-initiator | grep -E ' (IPC|swarmit_\w+)$'
+rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lakers-initiator \
+  | grep -oE '\sb[a-z.]*\s+0xff[0-9a-f]{2}' | sort | uniq -c   # veneer call sites
+./scripts/verify-veneers.sh              # import library == release map
+```
+
 ## Flash and monitor
 
 Run from this directory so `dotbot.toml` is found (`dotbot config show` prints what
@@ -88,6 +168,14 @@ dotbot swarm monitor                       # SWARMIT_EVENT_LOG lines
 dotbot swarm stop                          # back to the bootloader, before reflashing
 ```
 
+Phase 2 (two terminals; the robot retries until the responder answers):
+
+```sh
+dotbot swarm flash lakers-initiator.bin -y -s
+python host/responder.py -d <robot address>   # or no -d: any robot
+dotbot swarm monitor                          # the robot's "hs N ... OK ... key=" lines
+```
+
 One-time provisioning, cabled, when a board is not on swarmit 0.12.0:
 
 ```sh
@@ -98,10 +186,7 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 
 ## Next steps
 
-- Phase 2: end-to-end handshake between a robot and a computer. The robot runs one
-  EDHOC role, the host runs the other with lakers-python, and the messages travel
-  over `swarmit_send_data_packet` (max 253 bytes) and the IPC downlink callback.
-  Pace uplinks with `swarmit_get_min_tx_interval_us`.
+- Phase 2 is built (`lakers-initiator` + `host/`); validate it on hardware.
 - Then a demo.
 
 ## Rules
