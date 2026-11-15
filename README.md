@@ -160,9 +160,9 @@ To run the responder on your own computer instead, stop the server's first (only
 swarm), then start yours with `--publish` so the page still updates and its Run buttons still work:
 
 ```sh
-ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'
+ssh <admin>@<deploy-server> 'sudo systemctl stop app-worker@dotbot-lake'
 python host/responder.py --publish                  # conn and swarm_id from dotbot.toml
-ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterwards, back to the server
+ssh <admin>@<deploy-server> 'sudo systemctl start app-worker@dotbot-lake'   # afterwards, back to the server
 ```
 
 `--publish` sends the robot address, session, message sizes, timings, the 4-byte key fingerprint and the

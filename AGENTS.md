@@ -227,7 +227,7 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   write `dotbot-lake/+/cmd`). Deploy from geo-apps:
   `infra/deploy.sh dotbot-lake --prod` (page + backend) or `--worker` (backend only).
 - Only one responder may answer a swarm: stop the backend before running `host/responder.py` against
-  the same swarm (`ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'`).
+  the same swarm (`ssh <admin>@<deploy-server> 'sudo systemctl stop app-worker@dotbot-lake'`).
 - `web/site/app.js` keeps all text and settings in the `APP` object. The robot drawing is a port of
   PyDotBot console-web `BotGlyph.tsx` (board level) with the dotbot-v3 record from PyDotBot
   `dotbot/robots.py`; colours follow its `tokens.css`. Layout: `gridLayout` (fallback, tuned for 1 to 5

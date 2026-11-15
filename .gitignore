@@ -6,3 +6,5 @@
 /dotbot.toml
 /dotbot.local.toml
 __pycache__/
+/logs/
+pydotbot.log
