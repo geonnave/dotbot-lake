@@ -31,7 +31,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from edhoc_frame import MAGIC, Result, ResponderSessions  # noqa: E402
+from edhoc_frame import MAGIC, Result, ResponderSessions, Triggers  # noqa: E402
+
+# A robot heard from (or listed by the gateway) within this long counts as known:
+# it gets a copy of an "all" trigger and stays on the page's robot list.
+KNOWN_FOR_S = 120
 
 
 def resolve_connection(conn_flag: str | None, swarm_flag: str | None):
@@ -107,12 +111,13 @@ def robot_log_line(payload: bytes) -> str | None:
     return bytes(packet.payload.data).decode("ascii", "replace")
 
 
-def open_mari(cfg: dict, username, password, on_frame, on_log=None):
+def open_mari(cfg: dict, username, password, on_frame, on_log=None, on_seen=None):
     """A MarilibCloud (broker) or MarilibEdge (serial gateway) and its send function.
 
     `on_frame(src, next_proto, payload)` gets every NODE_DATA payload that
     starts with our magic byte; `on_log(src, line)`, if set, gets the robots'
-    swarmit log lines (what `dotbot swarm monitor` shows).
+    swarmit log lines (what `dotbot swarm monitor` shows); `on_seen(src)`, if
+    set, every source address heard.
     """
     from marilib.mari_protocol import NextProto
     from marilib.model import EdgeEvent
@@ -121,6 +126,8 @@ def open_mari(cfg: dict, username, password, on_frame, on_log=None):
         if event != EdgeEvent.NODE_DATA:
             return
         payload = bytes(data.payload)
+        if on_seen is not None:
+            on_seen(data.header.source)
         if payload[:1] == bytes([MAGIC]):
             on_frame(data.header.source, data.header.next_proto, payload)
         elif on_log is not None and data.header.next_proto == NextProto.SWARMIT_TESTBED:
@@ -227,6 +234,7 @@ def main():
             password,
             swarm_id,
             insecure=insecure_requested(),
+            on_command=lambda cmd: on_command(cmd),
         )
 
     lock = threading.Lock()
@@ -238,12 +246,36 @@ def main():
         bind=not args.no_bind,
     )
     send = None
+    known: dict[int, float] = {}  # robot address -> time.monotonic() last heard or listed
+    idents: dict[int, dict] = {}  # robot address -> {kid, pk, derive_ms} from its boot line
+    triggers = Triggers()
+
+    def on_seen(src: int):
+        if device is None or src == device:
+            known[src] = time.monotonic()
+
+    def known_now() -> list[int]:
+        now = time.monotonic()
+        return [a for a, t in list(known.items()) if now - t < KNOWN_FOR_S]
+
+    def on_command(cmd: dict):
+        with lock:
+            frames, events, line = triggers.command(cmd, known_now())
+        print(line, flush=True)
+        if send is None:
+            return
+        for dst, frame in frames:
+            send(dst, frame)
+        for event in events:
+            publisher.publish(event)
 
     def on_log(src: int, line: str):
         if device is not None and src != device:
             return
         event = parse_robot_log(src, line)
         if event is not None:
+            if event["ev"] == "robot_id":
+                idents[src] = {k: event[k] for k in ("kid", "pk", "derive_ms")}
             publisher.publish(event)
 
     def on_frame(src: int, next_proto: int, payload: bytes):
@@ -258,13 +290,21 @@ def main():
                 print(f"-> {src:016X} {reply.hex()}", flush=True)
             send(src, reply)
 
-    mari, send = open_mari(cfg, user, password, on_frame, on_log if publisher else None)
+    mari, send = open_mari(
+        cfg, user, password, on_frame, on_log if publisher else None, on_seen if publisher else None
+    )
     who = f"{device:016X}" if device is not None else "any robot"
     print(f"EDHOC responder ready, waiting for message_1 from {who} (Ctrl-C to stop)")
     try:
         while True:
             time.sleep(1)
             mari.update()
+            if publisher is not None:
+                for node in getattr(mari, "nodes", []):
+                    on_seen(node.address)
+                publisher.publish_robots(
+                    {f"{a:016X}": idents.get(a, {}) for a in sorted(known_now())}
+                )
     except KeyboardInterrupt:
         pass
     finally:

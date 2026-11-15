@@ -23,6 +23,9 @@ import lakers  # noqa: E402
 
 import identity  # noqa: E402
 from edhoc_frame import (  # noqa: E402
+    BROADCAST,
+    KIND_TRIGGER,
+    Triggers,
     CRED_I,
     CRED_R,
     ERR_MESSAGE_3,
@@ -243,6 +246,68 @@ def test_events_carry_no_secrets():
     e = parse_robot_log(ROBOT, "hs 8 s=05: FAIL no m2 after 4 sends")
     assert e["ev"] == "robot_fail" and e["reason"] == "no m2 after 4 sends"
     assert parse_robot_log(ROBOT, "lakers-initiator: EDHOC initiator") is None
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_trigger_one_robot_and_rate_limit():
+    clock = Clock()
+    tr = Triggers(clock=clock)
+    frames, events, _ = tr.command({"cmd": "handshake", "target": f"{ROBOT:016X}"}, [ROBOT, OTHER])
+    assert len(frames) == 1 and frames[0][0] == ROBOT
+    kind, nonce, payload = decode(frames[0][1])
+    assert kind == KIND_TRIGGER and payload == b"" and len(frames[0][1]) == 3
+    assert events == [{"dev": f"{ROBOT:016X}", "ev": "trigger", "nonce": f"{nonce:02X}", "all": False}]
+    # the same robot again within 2 s: dropped; another robot: fine
+    assert tr.command({"cmd": "handshake", "target": f"{ROBOT:016X}"}, [])[0] == []
+    frames, _, _ = tr.command({"cmd": "handshake", "target": f"{OTHER:016X}"}, [])
+    assert frames[0][0] == OTHER and decode(frames[0][1])[1] == (nonce + 1) & 0xFF
+    clock.t += 2.0
+    assert len(tr.command({"cmd": "handshake", "target": f"{ROBOT:016X}"}, [])[0]) == 1
+    # malformed commands do nothing
+    for bad in ({"cmd": "reset", "target": "all"}, {"cmd": "handshake", "target": "35DD"}, {"cmd": "handshake"}, "x"):
+        assert tr.command(bad, [ROBOT])[:2] == ([], [])
+
+
+def test_trigger_all():
+    clock = Clock()
+    tr = Triggers(clock=clock)
+    frames, events, _ = tr.command({"cmd": "handshake", "target": "all"}, [OTHER, ROBOT])
+    # one broadcast plus a unicast copy per known robot, all with the same nonce
+    assert [d for d, _ in frames] == [BROADCAST, OTHER, ROBOT]
+    assert len({f for _, f in frames}) == 1
+    assert sorted(e["dev"] for e in events) == sorted([f"{ROBOT:016X}", f"{OTHER:016X}"])
+    assert all(e["all"] for e in events)
+    clock.t += 3.0  # under the 5 s "all" gap
+    assert tr.command({"cmd": "handshake", "target": "all"}, [ROBOT])[0] == []
+    clock.t += 2.0
+    assert len(tr.command({"cmd": "handshake", "target": "all"}, [ROBOT])[0]) == 2
+
+
+def test_trigger_burst_cap():
+    clock = Clock()
+    tr = Triggers(clock=clock, burst=3, burst_s=10.0)
+    devs = [0x1000 + i for i in range(5)]
+    sent = [bool(tr.command({"cmd": "handshake", "target": f"{d:016X}"}, [])[0]) for d in devs]
+    assert sent == [True, True, True, False, False]
+    clock.t += 10.0
+    assert tr.command({"cmd": "handshake", "target": f"{devs[4]:016X}"}, [])[0]
+
+
+def test_robot_trigger_and_identity_lines():
+    from events import clean, parse_robot_log
+
+    e = parse_robot_log(ROBOT, "hs 3 s=A1: trigger 7F")
+    assert (e["ev"], e["nonce"], e["s"], e["run"]) == ("robot_trigger", "7F", "A1", 3)
+    e = parse_robot_log(ROBOT, "identity: kid=35DDE85B43ECA461 pk=54f06044 derived in 93ms")
+    assert (e["ev"], e["kid"], e["pk"], e["derive_ms"]) == ("robot_id", "35DDE85B43ECA461", "54f06044", 93)
+    assert clean(e) == e
 
 
 if __name__ == "__main__":

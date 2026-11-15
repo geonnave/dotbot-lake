@@ -1,9 +1,12 @@
 /* dotbot-lake live view: a swarm of DotBots running EDHOC (lakers) against the host Responder.
  *
  * Data: the responder (host/responder.py --publish, see host/events.py) publishes one JSON event per
- * step on dotbot-lake/<swarm>/events, the last finished handshake on .../last (retained) and its own
- * status on .../responder (retained, LWT). This page reads them over MQTT/websocket with the read-only
- * lake-viewer login it gets from data/viewer.json (written on the server, not in git).
+ * step on dotbot-lake/<swarm>/events, the last finished handshake on .../last (retained), its own
+ * status on .../responder (retained, LWT) and the robots it knows of on .../robots (retained). The
+ * robots wait idle until asked: "Run handshake" publishes {"cmd": "handshake", "target": <dev>|"all"}
+ * on .../cmd, and the responder sends the robot a trigger (rate-limited there). This page uses the
+ * web login from data/viewer.json (written on the server, not in git): read dotbot-lake/#, write
+ * dotbot-lake/+/cmd, nothing else.
  *
  * All text and settings live in APP below. The robot drawing is ported from PyDotBot console-web
  * BotGlyph.tsx (Inria, BSD-3-Clause), with the dotbot-v3 board record from PyDotBot dotbot/robots.py.
@@ -19,20 +22,26 @@ const APP = {
     broker: { on: "Broker connected", off: "Broker offline", wait: "Broker connecting" },
     responder: { on: "Responder online", off: "Responder offline", wait: "Responder unknown", demo: "Responder simulated" },
     demoBanner: "<b>DEMO</b> Replay of simulated data: 5 robots, no hardware. Switch to Live for the real swarm.",
-    hintNoData: "No live handshakes yet.",
+    hintNoData: "No robot seen yet.",
     hintOffline: "The responder is offline, so no robot can finish a handshake.",
     hintButton: "Play the replay demo",
-    empty: { live: "Waiting for the first message_1 from a robot", demo: "Starting the demo swarm" },
+    empty: { live: "Waiting for a robot to join", demo: "Starting the demo swarm" },
+    run: "Run handshake",
+    runAll: "Run all",
+    runWait: "Sent",
+    runHint: "Robots wait idle until you press Run.",
     feedTitle: "Recent handshakes",
     feedNone: "Finished handshakes appear here.",
     stats: ["robots", "OK now", "success", "median"],
-    state: { idle: "idle", running: "handshake", ok: "OK", fail: "FAIL", quiet: "quiet" },
+    state: { idle: "idle", running: "handshake", ok: "OK", fail: "FAIL", quiet: "quiet", waiting: "triggered" },
     legend: [
-      ["off", "LED off: not running a handshake"],
+      ["blue", "blue: idle, waiting for Run"],
       ["yellow", "yellow: handshake running"],
       ["green", "green: OK, keys derived"],
       ["red", "red: failed"],
+      ["off", "off: not joined"],
     ],
+    bind: { ok: "kid = radio address", mismatch: "kid is not the radio address", off: "address check off", legacy: "shared test key" },
     footer:
       'EDHOC (<a href="https://www.rfc-editor.org/rfc/rfc9528" target="_blank" rel="noopener">RFC 9528</a>) with ' +
       '<a href="https://github.com/lake-rs/lakers" target="_blank" rel="noopener">lakers</a> on ' +
@@ -42,26 +51,28 @@ const APP = {
   },
   broker: {
     viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
-    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/responder"],
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/responder", "dotbot-lake/+/robots"],
+    cmdGapMs: 2000, // per robot; the responder enforces its own limits too
+    cmdAllGapMs: 5000,
     reconnectMs: 4000,
   },
   timing: {
     pulseMs: 620, // one message travelling between a robot and the server
-    quietAfterMs: 20000, // no event for this long: the robot is quiet, LED shown off
+    quietAfterMs: 20000, // a robot the responder no longer lists, silent this long: quiet, LED shown off
     hintAfterMs: 6000,
     historyMax: 40,
     feedMax: 8,
   },
   layout: { pad: 16, gap: 14, serverY: 42, maxCellOne: 230, maxCell: 200, minCellNarrow: 96, narrowBelow: 560 },
-  led: { off: "#161616", yellow: "#facc15", green: "#22c55e", red: "#ef4444" },
+  led: { off: "#161616", blue: "#3b82f6", yellow: "#facc15", green: "#22c55e", red: "#ef4444" },
   body: { idle: "var(--idle)", running: "var(--warn)", ok: "var(--ok)", fail: "var(--err)" },
-  msg: { up: "var(--msg-up)", down: "var(--msg-down)", resend: "var(--warn)", fail: "var(--err)" },
+  msg: { up: "var(--msg-up)", down: "var(--msg-down)", resend: "var(--warn)", fail: "var(--err)", trigger: "#3b82f6" },
   demo: {
     robots: ["35DDE85B43ECA461", "8C2F19D04B7E3A12", "1B9E64C2A05FD873", "E4710A9C3D28B556", "5A03CF7E91B4D2E0"],
-    periodMs: [5200, 6400], // pause between two handshakes of one robot
+    periodMs: [5200, 6400], // pause between two simulated button presses for one robot
     m2LossRate: 0.12, // message_2 lost once: the robot resends message_1 after 3 s
     failRate: 0.04, // the host rejects message_3
-    sizes: [37, 45, 19, 9],
+    sizes: [37, 45, 28, 9],
   },
 };
 
@@ -142,6 +153,9 @@ const S = {
   startedAt: Date.now(),
   client: null,
   demoTimers: [],
+  demoRun: new Map(), // dev -> run one simulated handshake now
+  swarms: new Set(), // swarms seen on the broker (lower case)
+  cmdAt: new Map(), // dev or "all" -> last Run press (ms)
   pulses: [],
   geom: null,
 };
@@ -149,7 +163,7 @@ const S = {
 function robot(dev) {
   let r = S.robots.get(dev);
   if (!r) {
-    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true };
+    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true, present: null, swarm: null, ident: {}, triggered: 0 };
     S.robots.set(dev, r);
     S.order.push(dev);
     layout();
@@ -169,20 +183,31 @@ function findHs(r, s, create, t) {
 const duration = (hs) => (hs.robotMs != null ? hs.robotMs : hs.hostMs);
 const resends = (hs) => Math.max(hs.hostDup || 0, hs.robotResends || 0);
 
-function handle(ev, seed) {
+function handle(ev, seed, swarm) {
   if (!ev || typeof ev.dev !== "string" || !/^[0-9A-F]{16}$/i.test(ev.dev)) return;
   const now = Date.now();
   const t = typeof ev.t === "number" ? ev.t : now;
   const r = robot(ev.dev.toUpperCase());
+  if (swarm) r.swarm = swarm;
+  if (typeof ev.kid === "string") r.ident.kid = ev.kid;
+  if (typeof ev.pk === "string") r.ident.pk = ev.pk;
+  if (typeof ev.bind === "string") r.ident.bind = ev.bind;
+  if (typeof ev.derive_ms === "number") r.ident.derive_ms = ev.derive_ms;
+  if (ev.ev === "trigger") {
+    r.lastT = Math.max(r.lastT, now);
+    if (!seed) { r.triggered = now; pulse(r, "down", "run", "trigger"); }
+    return render();
+  }
   if (typeof ev.x === "number" && typeof ev.y === "number") r.pos = { x: ev.x, y: ev.y };
   r.lastT = Math.max(r.lastT, seed ? t : now);
   const s = ev.s;
   const kind = ev.ev;
   if (typeof kind !== "string" || typeof ev.s !== "string") return;
-  const startKinds = ["m1", "robot_resend"];
+  const startKinds = ["m1", "robot_resend", "robot_trigger"];
   const hs = findHs(r, s, startKinds.includes(kind) || kind.startsWith("robot_") || kind === "ok" || kind === "fail" || kind === "m2", t);
   if (!hs) return render();
   const wasFinal = hs.status !== "running";
+  if (kind === "m1" || kind === "robot_trigger") r.triggered = 0;
   switch (kind) {
     case "m1": hs.sizes[0] = ev.size; if (!seed) pulse(r, "up", `m1 · ${ev.size} B`); break;
     case "m2": hs.sizes[1] = ev.size; if (!seed) pulse(r, "down", `m2 · ${ev.size} B`); break;
@@ -218,11 +243,15 @@ function handle(ev, seed) {
 /* ------------------------------------------------------------------ derived */
 function robotState(r, now) {
   const last = r.hs[r.hs.length - 1];
-  if (!last) return { state: "idle", led: "off", quiet: true };
-  const quiet = now - r.lastT > APP.timing.quietAfterMs;
+  // present: listed by the responder (joined, or heard recently). The robot holds its LED: blue until the
+  // first result, then green or red until the next Run.
+  const quiet = r.present === false || (r.present == null && now - r.lastT > APP.timing.quietAfterMs);
+  const waiting = r.triggered && now - r.triggered < 4000;
+  if (!last) return { state: waiting ? "waiting" : "idle", led: quiet ? "off" : "blue", quiet };
   if (quiet) return { state: last.status === "running" ? "idle" : last.status, led: "off", quiet: true };
+  if (last.status === "running" && now - r.lastT > APP.timing.quietAfterMs) return { state: "idle", led: "blue", quiet: false };
   const led = { running: "yellow", ok: "green", fail: "red" }[last.status];
-  return { state: last.status, led, quiet: false };
+  return { state: waiting && last.status !== "running" ? "waiting" : last.status, led, quiet: false };
 }
 
 function stats(now) {
@@ -433,13 +462,18 @@ function render() {
     n.glyph.set(APP.body[st.state] || APP.body.idle, APP.led[st.led], st.led !== "off", st.led === "yellow");
     n.el.querySelector(".lbl").textContent = shortId(dev);
     let sub = "";
-    if (st.quiet) sub = `<b>${APP.text.state.quiet}</b> · ${ago(r.lastT, now)}`;
+    if (st.quiet) sub = `<b>${APP.text.state.quiet}</b>${r.lastT ? ` · ${ago(r.lastT, now)}` : ""}`;
+    else if (st.state === "waiting") sub = `<b class="running">${APP.text.state.waiting}</b>`;
     else if (last && last.status === "running") sub = `<b class="running">${APP.text.state.running}</b>`;
     else if (last && last.status === "ok") sub = `<b class="ok">OK</b> ${fmtMs(duration(last))}`;
     else if (last && last.status === "fail") sub = `<b class="fail">FAIL</b>`;
+    else if (!last) sub = APP.text.state.idle;
     n.el.querySelector(".sub").innerHTML = sub;
   }
   $("empty").textContent = S.robots.size ? "" : APP.text.empty[S.mode];
+  const allBtn = $("run-all");
+  allBtn.disabled = !canRun() || !S.robots.size || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs;
+  allBtn.textContent = now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs ? APP.text.runWait : APP.text.runAll;
 
   // stats
   const st = stats(now);
@@ -516,6 +550,9 @@ function renderSheet(now) {
   const okN = done.filter((h) => h.status === "ok").length;
   const keyTag = last && last.key && last.keyRobot ? (last.key === last.keyRobot ? '<span class="tag ok">robot and host match</span>' : '<span class="tag fail">mismatch</span>') : "";
   const fact = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  const id = r.ident || {};
+  const bindTag = id.bind ? `<span class="tag ${id.bind === "ok" ? "ok" : id.bind === "mismatch" ? "fail" : ""}">${esc(APP.text.bind[id.bind] || id.bind)}</span>` : "";
+  const cool = now - (S.cmdAt.get(r.dev) || 0) < APP.broker.cmdGapMs;
   const maxT = Math.max(1, ...done.map((h) => duration(h) || 0));
   const bars = done.slice(-20).map((h) => `<div title="${h.status} ${fmtMs(duration(h))}" style="height:${h.status === "ok" ? Math.max(8, (100 * (duration(h) || 0)) / maxT) : 100}%;background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></div>`).join("");
   const list = done.slice(-8).reverse().map((h) => `<li><span class="dot" style="background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></span>s=${h.s} ${h.status === "ok" ? `OK ${fmtMs(duration(h))}${h.key || h.keyRobot ? ` · ${h.key || h.keyRobot}` : ""}` : `FAIL ${esc(h.reason || "")}`}<span class="r">${ago(h.t1, now)}</span></li>`).join("");
@@ -524,6 +561,7 @@ function renderSheet(now) {
       <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `at ${r.pos.x.toFixed(2)}, ${r.pos.y.toFixed(2)} m` : "no position"}</span></div>
       <button class="close" id="sheet-close" aria-label="Close">×</button>
     </div>
+    <button class="run" id="sheet-run" ${canRun() && !cool && !(st.state === "running") ? "" : "disabled"}>${cool ? APP.text.runWait : APP.text.run}</button>
     <dl class="facts">
       ${fact("Last handshake", last ? `${last.status === "ok" ? "OK" : "FAIL"} · ${ago(last.t1, now)}${last.run ? ` · run ${last.run}` : ""}` : "–")}
       ${last && last.status === "fail" ? fact("Reason", esc(last.reason || "–")) : ""}
@@ -534,11 +572,47 @@ function renderSheet(now) {
       ${fact("Key fingerprint", last && (last.key || last.keyRobot) ? `${last.key || last.keyRobot}${keyTag}` : "–")}
       ${fact("Messages", last && last.sizes.some((v) => v) ? `${last.sizes.map((v) => v ?? "?").join(" · ")} B <span class="muted">(m1 to m4)</span>` : "–")}
       ${fact("Resends", last ? `${resends(last)}${last.tx ? ` (robot tx ${last.tx})` : ""}` : "–")}
+      ${fact("Identity", id.kid ? `kid ${esc(id.kid)}${bindTag}` : id.bind ? bindTag : "–")}
+      ${fact("Public key", id.pk ? `${esc(id.pk)}… <span class="muted">(x, first 4 bytes)</span>` : "–")}
+      ${id.derive_ms != null ? fact("Key derived at boot", `${id.derive_ms} ms`) : ""}
       ${fact("History", `${okN} OK of ${done.length}`)}
     </dl>
     <div class="hist">${bars}</div>
     <ul class="hist-list">${list}</ul>`;
   $("sheet-close").onclick = closeSheet;
+  $("sheet-run").onclick = () => runHandshake(r.dev);
+}
+
+/* ------------------------------------------------------------------ Run buttons */
+function canRun() {
+  return S.mode === "demo" || (S.broker === "on" && S.client && S.client.connected);
+}
+
+function sendCmd(swarm, target) {
+  S.client.publish(`dotbot-lake/${swarm}/cmd`, JSON.stringify({ cmd: "handshake", target, t: Date.now() }));
+}
+
+function runHandshake(dev) {
+  const now = Date.now();
+  if (!canRun() || now - (S.cmdAt.get(dev) || 0) < APP.broker.cmdGapMs) return;
+  S.cmdAt.set(dev, now);
+  if (S.mode === "demo") { const go = S.demoRun.get(dev); if (go) go(); }
+  else {
+    const r = S.robots.get(dev);
+    const swarms = r && r.swarm ? [r.swarm] : [...S.swarms];
+    swarms.forEach((sw) => sendCmd(sw, dev));
+  }
+  render();
+}
+
+function runAll() {
+  const now = Date.now();
+  if (!canRun() || now - (S.cmdAt.get("all") || 0) < APP.broker.cmdAllGapMs) return;
+  S.cmdAt.set("all", now);
+  for (const dev of S.order) S.cmdAt.set(dev, now);
+  if (S.mode === "demo") S.demoRun.forEach((go) => go());
+  else S.swarms.forEach((sw) => sendCmd(sw, "all"));
+  render();
 }
 
 /* ------------------------------------------------------------------ MQTT */
@@ -571,15 +645,40 @@ async function connectBroker() {
     render();
   });
   c.on("close", () => { S.broker = "off"; render(); });
+  c.on("error", (err) => {
+    // the server may have rotated the web login: fetch viewer.json again
+    if (err && (err.code === 4 || err.code === 5 || err.code === 134 || err.code === 135)) {
+      c.end(true);
+      S.client = null;
+      S.broker = "off";
+      render();
+      setTimeout(connectBroker, 5000);
+    }
+  });
   c.on("offline", () => { S.broker = "off"; render(); });
   c.on("message", (topic, payload) => {
     let msg;
     try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
     const [, swarm, kind] = topic.split("/");
-    if (kind === "responder") { S.responder[swarm] = !!msg.online; render(); return; }
+    if (kind === "responder") { S.responder[swarm] = !!msg.online; if (msg.online) S.swarms.add(swarm); render(); return; }
     if (S.mode !== "live") return;
-    handle(msg, kind === "last");
+    S.swarms.add(swarm);
+    if (kind === "robots") return handleRobots(swarm, msg);
+    handle(msg, kind === "last", swarm);
   });
+}
+
+function handleRobots(swarm, msg) {
+  const list = msg && typeof msg.robots === "object" && msg.robots ? msg.robots : {};
+  for (const [dev, id] of Object.entries(list)) {
+    if (!/^[0-9A-F]{16}$/i.test(dev)) continue;
+    const r = robot(dev.toUpperCase());
+    r.present = true;
+    r.swarm = swarm;
+    if (id && typeof id === "object") for (const k of ["kid", "pk", "derive_ms"]) if (id[k] != null) r.ident[k] = id[k];
+  }
+  for (const r of S.robots.values()) if (r.swarm === swarm && !(r.dev in list)) r.present = false;
+  render();
 }
 
 /* ------------------------------------------------------------------ demo: 5 simulated robots */
@@ -591,7 +690,10 @@ function demoRobot(dev, delay) {
   let run = 1;
   const emit = (e) => handle({ v: 1, t: Date.now(), dev, ...e });
   const rnd = (a, b) => a + Math.random() * (b - a);
+  let busy = false;
   const one = () => {
+    if (busy) return;
+    busy = true;
     const s = (session++ & 0xff).toString(16).toUpperCase().padStart(2, "0");
     const hostCpu1 = +rnd(1.8, 2.6).toFixed(2), hostCpu2 = +rnd(0.6, 1.2).toFixed(2);
     const lost = Math.random() < D.m2LossRate;
@@ -599,7 +701,9 @@ function demoRobot(dev, delay) {
     const robotCpu = Math.round(rnd(398, 408));
     const key = Array.from({ length: 4 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
     let t = 0;
-    demoAt(t, () => emit({ s, ev: "m1", size: D.sizes[0] }));
+    emit({ ev: "trigger", nonce: s, all: false });
+    demoAt((t += 300), () => emit({ s, run, ev: "robot_trigger", nonce: s }));
+    demoAt((t += 120), () => emit({ s, ev: "m1", size: D.sizes[0] }));
     demoAt((t += 4), () => emit({ s, ev: "m2", size: D.sizes[1], cpu_ms: hostCpu1 }));
     if (lost) {
       demoAt((t += 3000), () => emit({ s, run, ev: "robot_resend", msg: 1, n: 2, of: 4 }));
@@ -607,20 +711,25 @@ function demoRobot(dev, delay) {
     }
     const m3 = (t += Math.round(rnd(860, 940)));
     demoAt(m3, () => emit({ s, ev: "m3", size: D.sizes[2] }));
-    const hostMs = m3 - (lost ? 3264 : 0);
+    const hostMs = m3 - 420 - (lost ? 3264 : 0);
     if (fail) {
       demoAt((t += 2), () => emit({ s, ev: "fail", reason: "message_3 rejected", at: 3 }));
       demoAt((t += 520), () => emit({ s, run, ev: "robot_fail", reason: "host error 3" }));
     } else {
       demoAt((t += 2), () => emit({ s, ev: "m4", size: D.sizes[3] }));
-      demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: m3, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key }));
+      demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: hostMs, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key, kid: dev, pk: dev.slice(0, 8).toLowerCase(), bind: "ok" }));
       const robotT = Math.round(m3 + rnd(480, 600));
       demoAt((t += Math.round(rnd(500, 600))), () => emit({ s, run, ev: "robot_ok", sizes: D.sizes, tx: lost ? "2/1" : "1/1", t_ms: robotT, cpu_ms: robotCpu, key }));
     }
     run++;
-    demoAt(t + rnd(D.periodMs[0], D.periodMs[1]), one);
+    demoAt(t + 50, () => { busy = false; });
   };
-  demoAt(delay, one);
+  S.demoRun.set(dev, one);
+  // join, then one press each to start, then a simulated press now and then
+  demoAt(delay, () => { const r = robot(dev); r.present = true; r.ident = { kid: dev, pk: dev.slice(0, 8).toLowerCase(), derive_ms: 93 }; render(); });
+  demoAt(delay + 900, one);
+  const again = () => { one(); demoAt(rnd(D.periodMs[0], D.periodMs[1]) * 2, again); };
+  demoAt(delay + 900 + rnd(D.periodMs[0], D.periodMs[1]) * 2, again);
 }
 
 function startDemo() {
@@ -629,6 +738,7 @@ function startDemo() {
 function stopDemo() {
   S.demoTimers.forEach(clearTimeout);
   S.demoTimers = [];
+  S.demoRun.clear();
 }
 
 function resetSwarm() {
@@ -653,7 +763,7 @@ function setMode(mode) {
   resetSwarm();
   const c = S.client;
   if (mode === "demo") {
-    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last"]);
+    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/robots"]);
     startDemo();
   } else if (c && c.connected) {
     c.unsubscribe(APP.broker.topics, () => c.subscribe(APP.broker.topics)); // resubscribe: retained "last" again
@@ -686,6 +796,7 @@ function boot() {
   $("hint-demo").onclick = () => setMode("demo");
   $("layout-grid").onclick = () => setLayout("grid");
   $("layout-map").onclick = () => setLayout("map");
+  $("run-all").onclick = runAll;
   $("sheet-bg").onclick = closeSheet;
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.selected) closeSheet(); });
   $("feed").onclick = (e) => { const li = e.target.closest("li[data-dev]"); if (li) select(li.dataset.dev); };

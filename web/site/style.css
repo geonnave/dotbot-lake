@@ -230,7 +230,7 @@ footer a { color: var(--accent); text-decoration: none; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin-top: 14px; font-size: 13px; }
 .facts dt { color: var(--muted); font-size: 12px; }
 .facts dd { margin: 0; font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
-.facts dd .tag { font-family: var(--font-ui); font-size: 11px; padding: 1px 6px; border-radius: 999px; margin-left: 6px; }
+.facts dd .tag { font-family: var(--font-ui); font-size: 11px; padding: 1px 6px; border-radius: 999px; margin-left: 6px; white-space: nowrap; display: inline-block; }
 .tag.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .tag.fail { background: color-mix(in srgb, var(--err) 18%, transparent); color: var(--err); }
 .hist { display: flex; align-items: flex-end; gap: 4px; height: 64px; margin-top: 6px; padding: 6px 0; border-bottom: 1px solid var(--hairline); }
@@ -243,3 +243,12 @@ footer a { color: var(--accent); text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* Run buttons: the robots handshake only when asked */
+.run {
+  border: 0; border-radius: 8px; padding: 7px 14px; background: var(--accent); color: #fff; font-weight: 600;
+  cursor: pointer; min-height: 34px; white-space: nowrap;
+}
+.run:disabled { opacity: 0.45; cursor: not-allowed; }
+.run:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.sheet .run { width: 100%; margin-top: 12px; }

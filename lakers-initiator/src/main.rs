@@ -7,12 +7,19 @@
 //! - downlink through IPC_IRQHandler and the `swarmit_ipc_isr` veneer (see
 //!   `rx.rs`).
 //!
-//! Each run: message_1, wait for message_2 (resend message_1 on timeout),
+//! The robot runs a handshake only when the host asks: after joining it waits
+//! idle (LED blue) for a trigger frame `[0xED, 0x10, nonce]` (the host sends it
+//! when someone presses "Run handshake" on the live page). A trigger with the
+//! same nonce as the last one, or one that arrives during a handshake, is
+//! ignored.
+//!
+//! Each handshake: message_1, wait for message_2 (resend message_1 on timeout),
 //! message_3, wait for message_4 (resend message_3 on timeout). message_4 is
 //! kept: it is the host's key confirmation and the only acknowledgement of
 //! message_3, so without it the robot could not tell a lost message_3 from a
 //! completed handshake. The result goes out over `swarmit_log_data`, and the
-//! RGB LED shows it: yellow while running, green on success, red on failure.
+//! RGB LED shows it: yellow while running, then green on success or red on
+//! failure, held until the next trigger. Off while not joined.
 //!
 //! Credentials: CRED_I is this robot's own identity, derived at boot from its
 //! device id (`device-identity`, demo grade: the master secret is public), with
@@ -48,8 +55,6 @@ const CRED_R: &[u8] = &hex!("A2026008A101A5010202410A2001215820BBC34960526EA4D32
 /// How long to wait for each reply before resending, and how many sends.
 const REPLY_TIMEOUT_US: u32 = 3_000_000;
 const SENDS: u32 = 4;
-/// Pause between handshakes.
-const PAUSE_US: u32 = 5_000_000;
 /// WDT0 is 1 s; feed it at least this often while waiting.
 const KEEP_ALIVE_US: u32 = 100_000;
 /// Floor on the gap between two uplinks when the joined schedule reports none.
@@ -140,13 +145,6 @@ impl App {
     fn keep_alive(&mut self) {
         sw::keep_alive();
         self.last_keep_alive = timer0::now_us();
-    }
-
-    fn sleep_us(&mut self, us: u32) {
-        let t0 = timer0::now_us();
-        while timer0::now_us().wrapping_sub(t0) < us {
-            self.tick();
-        }
     }
 
     /// Wait until the node may uplink again: one slotframe after the last
@@ -359,6 +357,11 @@ fn main() -> ! {
     let mut session = app.master.next_u32() as u8;
 
     let mut run: u32 = 0;
+    let mut announced = false;
+    let mut last_nonce: Option<u8> = None;
+    // LED while idle and joined: blue until the first result, then that result.
+    let mut idle_color = Color::Blue;
+    let mut rxbuf = [0u8; rx::SLOT_LEN];
     loop {
         // Uplinks are dropped until the node has joined a gateway.
         if sw::min_tx_interval_us() == 0 {
@@ -367,22 +370,39 @@ fn main() -> ! {
                 app.tick();
             }
         }
+        led::set(idle_color);
 
-        if run == 0 {
+        if !announced {
             log!(app, "lakers-initiator: EDHOC initiator, host responder over mari, id={:016X}", device_id);
             log!(
                 app,
                 "identity: kid={:016X} pk={:02x}{:02x}{:02x}{:02x} derived in {}ms",
                 device_id, identity.x[0], identity.x[1], identity.x[2], identity.x[3], derive_us / 1000
             );
+            announced = true;
         }
+
+        // Idle until a trigger with a new nonce arrives (or the node leaves).
+        let mut trigger = None;
+        while trigger.is_none() && sw::min_tx_interval_us() != 0 {
+            app.tick();
+            if let Some(n) = rx::pop(&mut rxbuf) {
+                if n >= frame::HEADER_LEN && rxbuf[1] == frame::KIND_TRIGGER && last_nonce != Some(rxbuf[2]) {
+                    trigger = Some(rxbuf[2]);
+                }
+            }
+        }
+        let Some(nonce) = trigger else { continue };
+        last_nonce = Some(nonce);
+
         run += 1;
         session = session.wrapping_add(1);
         led::set(Color::Yellow);
+        log!(app, "hs {} s={:02X}: trigger {:02X}", run, session, nonce);
 
         match app.handshake(run, session) {
             Ok(s) => {
-                led::set(Color::Green);
+                idle_color = Color::Green;
                 log!(
                     app,
                     "hs {} s={:02X}: OK m1={} m2={} m3={} m4={} tx={}/{} t={}ms cpu={}ms key={:02x}{:02x}{:02x}{:02x}",
@@ -392,7 +412,7 @@ fn main() -> ! {
                 );
             }
             Err(f) => {
-                led::set(Color::Red);
+                idle_color = Color::Red;
                 match f {
                     Failure::NoReply(k) => log!(app, "hs {} s={:02X}: FAIL no m{} after {} sends", run, session, k, SENDS),
                     Failure::Edhoc(step, e) => log!(app, "hs {} s={:02X}: FAIL {}: {:?}", run, session, step, e),
@@ -400,11 +420,12 @@ fn main() -> ! {
                 }
             }
         }
+        led::set(idle_color);
+        // Triggers that arrived during the handshake are ignored, not queued.
+        while rx::pop(&mut rxbuf).is_some() {}
         let dropped = rx::DROPPED.load(core::sync::atomic::Ordering::Relaxed);
         if dropped != 0 {
             log!(app, "rx: {} frames dropped (queue full)", dropped);
         }
-
-        app.sleep_us(PAUSE_US);
     }
 }

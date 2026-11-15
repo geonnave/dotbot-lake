@@ -53,6 +53,7 @@ pub mod led {
     #[derive(Clone, Copy)]
     pub enum Color {
         Off,
+        Blue,
         Yellow,
         Green,
         Red,
@@ -76,14 +77,15 @@ pub mod led {
     }
 
     pub fn set(color: Color) {
-        let (r, g) = match color {
-            Color::Off => (false, false),
-            Color::Yellow => (true, true),
-            Color::Green => (false, true),
-            Color::Red => (true, false),
+        let (r, g, b) = match color {
+            Color::Off => (false, false, false),
+            Color::Blue => (false, false, true),
+            Color::Yellow => (true, true, false),
+            Color::Green => (false, true, false),
+            Color::Red => (true, false, false),
         };
         write(RED, r);
         write(GREEN, g);
-        write(BLUE, false);
+        write(BLUE, b);
     }
 }

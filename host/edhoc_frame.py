@@ -8,7 +8,9 @@ Frame layout, both directions (keep in sync with lakers-initiator/src/frame.rs):
     +------+------+---------+---------------------------+
 
 kind: 1..4 = message_1..message_4, 0x0F = error (one code byte, then optional
-ASCII). The robot picks `session` for each handshake attempt; the host echoes it.
+ASCII), 0x10 = trigger (host to robot, no payload: run one handshake now; the
+third byte is then a nonce). The robot picks `session` for each handshake
+attempt; the host echoes it.
 
 `ResponderSessions.handle()` takes one uplink frame from one robot and returns
 the frame to send back (or None). It is idempotent for retransmissions: a
@@ -24,6 +26,7 @@ fingerprint, never the PRK_out, the OSCORE master secret or the salt.
 from __future__ import annotations
 
 import hashlib
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -36,6 +39,10 @@ MAGIC = 0xED
 HEADER_LEN = 3
 KIND_M1, KIND_M2, KIND_M3, KIND_M4 = 1, 2, 3, 4
 KIND_ERROR = 0x0F
+KIND_TRIGGER = 0x10
+
+# Mari broadcast address (marilib MARI_BROADCAST_ADDRESS).
+BROADCAST = 0xFFFF_FFFF_FFFF_FFFF
 
 # Error codes in a KIND_ERROR frame. Host -> robot:
 ERR_MESSAGE_1 = 1  # host could not process message_1
@@ -270,3 +277,73 @@ class ResponderSessions:
             **ident,
         )
         return encode(KIND_M4, session, m4)
+
+
+@dataclass
+class Triggers:
+    """Turns a command from the live page into trigger frames for the robots.
+
+    A command is `{"cmd": "handshake", "target": "<16 hex digits>" | "all"}`
+    (dotbot-lake/<swarm>/cmd). Each accepted command gets a fresh nonce byte;
+    the robot ignores a trigger whose nonce equals the last one it acted on, so
+    "all" can go out both as a broadcast and unicast to every known robot
+    without running twice. The page's buttons are open to every viewer, so the
+    rate is capped: one trigger per robot per `min_gap_s`, one "all" per
+    `all_gap_s`, and at most `burst` accepted commands per `burst_s` overall.
+    """
+
+    min_gap_s: float = 2.0
+    all_gap_s: float = 5.0
+    burst: int = 10
+    burst_s: float = 10.0
+    clock: Callable[[], float] = time.monotonic
+    nonce: int = field(default_factory=lambda: secrets.randbelow(256))
+    last: dict = field(default_factory=dict)  # robot address or "all" -> clock()
+    recent: list = field(default_factory=list)  # clock() of accepted commands
+
+    def _due(self, key, now: float) -> bool:
+        t = self.last.get(key)
+        gap = self.all_gap_s if key == "all" else self.min_gap_s
+        return t is None or now - t >= gap
+
+    def command(self, cmd: dict, known) -> tuple[list[tuple[int, bytes]], list[dict], str]:
+        """(frames as (destination, frame), events, log line) for one command.
+
+        `known`: the robot addresses the host knows of (for "all": unicast
+        copies, and one event per robot)."""
+        if not isinstance(cmd, dict) or cmd.get("cmd") != "handshake":
+            return [], [], f"cmd: ignored {str(cmd)[:60]}"
+        target = str(cmd.get("target", ""))
+        now = self.clock()
+        self.recent = [t for t in self.recent if now - t < self.burst_s]
+        if len(self.recent) >= self.burst:
+            return [], [], "cmd: rate limited (burst)"
+        if target.lower() == "all":
+            if not self._due("all", now):
+                return [], [], "cmd: all, rate limited"
+            devs = sorted(set(known))
+            self.last["all"] = now
+            for d in devs:
+                self.last[d] = now
+            dsts = [BROADCAST, *devs]
+            everyone = True
+        else:
+            try:
+                dev = int(target, 16)
+            except ValueError:
+                return [], [], f"cmd: bad target {target[:20]!r}"
+            if len(target) != 16:
+                return [], [], f"cmd: bad target {target[:20]!r}"
+            if not self._due(dev, now):
+                return [], [], f"cmd: {dev:016X}, rate limited"
+            self.last[dev] = now
+            devs, dsts, everyone = [dev], [dev], False
+        self.recent.append(now)
+        self.nonce = (self.nonce + 1) & 0xFF
+        frame = encode(KIND_TRIGGER, self.nonce)
+        events = [
+            {"dev": f"{d:016X}", "ev": "trigger", "nonce": f"{self.nonce:02X}", "all": everyone}
+            for d in devs
+        ]
+        who = "all" if everyone else f"{devs[0]:016X}"
+        return [(d, frame) for d in dsts], events, f"cmd: trigger {self.nonce:02X} -> {who} ({len(devs)} robot(s))"

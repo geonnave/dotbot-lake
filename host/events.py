@@ -7,13 +7,20 @@ Topics, on the same broker the responder uses (`<swarm>` = swarm_id, or "any"):
     dotbot-lake/<swarm>/last        the last finished handshake (ok or fail), retained
     dotbot-lake/<swarm>/responder   {"online": true|false, ...}, retained; the
                                     broker publishes the offline one as the will
+    dotbot-lake/<swarm>/robots      {"robots": {"<dev>": {kid, pk, derive_ms}}, "t"},
+                                    retained: the robots the host knows of (joined
+                                    or recently heard), idle ones included
+    dotbot-lake/<swarm>/cmd         read by the responder: {"cmd": "handshake",
+                                    "target": "<dev>" | "all"} from the page's
+                                    operator login (edhoc_frame.Triggers)
 
 Event fields (`ev` says which ones are present):
 
     v, t                 format version (1), Unix time in ms
     dev, s               robot address (16 hex digits), session byte (2 hex digits)
-    ev                   m1 | m2 | m3 | m4 | resend | ok | fail          (host side)
-                         robot_ok | robot_resend | robot_fail            (robot log line)
+    ev                   m1 | m2 | m3 | m4 | resend | ok | fail | trigger   (host side)
+                         robot_ok | robot_resend | robot_fail | robot_trigger | robot_id
+                                                                         (robot log line)
     size, sizes          message size in bytes, or the four sizes m1..m4
     msg, n, of           which message was resent, the send number, the max sends
     ms, host_cpu_ms      first message_1 -> message_3 on the host, host time in lakers
@@ -22,6 +29,9 @@ Event fields (`ev` says which ones are present):
     key                  first 4 bytes of SHA-256(OSCORE master secret || salt)
     reason, at           why a handshake failed, at which message
     x, y                 optional robot position (LH2, metres), for the map layout later
+    nonce, all           trigger (host sent a trigger frame; all = for every robot)
+                         and robot_trigger (the robot started a handshake for it)
+    derive_ms            robot_id (the robot's boot line: kid, pk, identity derive time)
     kid, pk, bind        ok / fail at message_3: the robot's identity (host/identity.py):
                          kid (16 hex digits), pk (4-byte public key fingerprint),
                          bind = ok (kid == address) | mismatch | off | legacy
@@ -44,7 +54,7 @@ TOPIC_ROOT = "dotbot-lake"
 ALLOWED = {
     "v", "t", "dev", "s", "ev", "size", "sizes", "msg", "n", "of", "ms", "host_cpu_ms",
     "cpu_ms", "t_ms", "tx", "run", "resent_m1", "key", "reason", "at", "x", "y",
-    "kid", "pk", "bind",
+    "kid", "pk", "bind", "nonce", "all", "derive_ms",
 }
 FINAL = {"ok", "fail", "robot_ok", "robot_fail"}
 
@@ -86,24 +96,36 @@ _ROBOT = [
         re.compile(r"^hs (\d+) s=([0-9A-Fa-f]{2}): FAIL (.*)$"),
         lambda m: {"ev": "robot_fail", "reason": m[3]},
     ),
+    (
+        re.compile(r"^hs (\d+) s=([0-9A-Fa-f]{2}): trigger ([0-9A-Fa-f]{2})$"),
+        lambda m: {"ev": "robot_trigger", "nonce": m[3].upper()},
+    ),
 ]
+
+_IDENTITY = re.compile(r"^identity: kid=([0-9A-Fa-f]{16}) pk=([0-9a-f]{8}) derived in (\d+)ms")
 
 
 def parse_robot_log(src: int, line: str) -> dict | None:
     """An event from one lakers-initiator log line, or None for other lines."""
+    line = line.strip()
     for pattern, build in _ROBOT:
-        m = pattern.match(line.strip())
+        m = pattern.match(line)
         if m:
             return {"dev": f"{src:016X}", "s": m[2].upper(), "run": int(m[1]), **build(m)}
+    m = _IDENTITY.match(line)
+    if m:
+        return {"dev": f"{src:016X}", "ev": "robot_id", "kid": m[1].upper(), "pk": m[2], "derive_ms": int(m[3])}
     return None
 
 
 class EventPublisher:
     """Publishes events with its own paho client (same broker and login as mari)."""
 
-    def __init__(self, host, port, use_tls, username, password, swarm_id, insecure=False):
+    def __init__(self, host, port, use_tls, username, password, swarm_id, insecure=False, on_command=None):
         import paho.mqtt.client as mqtt
 
+        self.on_command = on_command
+        self.robots_payload = None
         self.base = f"{TOPIC_ROOT}/{(swarm_id or 'any').lower()}"
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -123,6 +145,7 @@ class EventPublisher:
             f"{self.base}/responder", json.dumps({"online": False}), qos=1, retain=True
         )
         self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
         self.client.connect_async(host, port, 30)
         self.client.loop_start()
         print(f"publishing events on {self.base}/events")
@@ -133,6 +156,25 @@ class EventPublisher:
             return
         online = {"online": True, "t": int(time.time() * 1000)}
         client.publish(f"{self.base}/responder", json.dumps(online), qos=1, retain=True)
+        if self.on_command is not None:
+            client.subscribe(f"{self.base}/cmd", qos=0)
+
+    def _on_message(self, _client, _userdata, msg):
+        if self.on_command is None or not msg.topic.endswith("/cmd") or len(msg.payload) > 512:
+            return
+        try:
+            cmd = json.loads(msg.payload)
+        except ValueError:
+            return
+        self.on_command(cmd)
+
+    def publish_robots(self, robots: dict) -> None:
+        """Retained list of known robots, {dev: {kid, pk, derive_ms}}; sent only on change."""
+        payload = json.dumps({"v": 1, "robots": robots}, sort_keys=True, separators=(",", ":"))
+        if payload == self.robots_payload:
+            return
+        self.robots_payload = payload
+        self.client.publish(f"{self.base}/robots", payload, qos=1, retain=True)
 
     def publish(self, event: dict) -> None:
         event = clean({"v": 1, "t": int(time.time() * 1000), **event})
