@@ -17,6 +17,8 @@ robot that sent it.
     python host/responder.py --auto 10             # trigger every robot each 10 s
     python host/responder.py --legacy-cred         # also accept robots still on
                                                    # the shared test CRED_I
+    python host/responder.py --zones zones.toml    # the charger (host/zones.py); the
+                                                   # repository's zones.toml is the default
 
 The robots run a handshake only when triggered: a Run command from the live
 page (dotbot-lake/<swarm>/cmd, with --publish) or --auto. It does not touch
@@ -115,13 +117,14 @@ def robot_log_line(payload: bytes) -> str | None:
     return bytes(packet.payload.data).decode("ascii", "replace")
 
 
-def open_mari(cfg: dict, username, password, on_frame, on_log=None, on_seen=None):
+def open_mari(cfg: dict, username, password, on_frame, on_log=None, on_seen=None, on_status=None):
     """A MarilibCloud (broker) or MarilibEdge (serial gateway) and its send function.
 
     `on_frame(src, next_proto, payload)` gets every NODE_DATA payload that
     starts with our magic byte; `on_log(src, line)`, if set, gets the robots'
     swarmit log lines (what `dotbot swarm monitor` shows); `on_seen(src)`, if
-    set, every source address heard.
+    set, every source address heard; `on_status(src, payload)`, if set, every
+    swarmit STATUS payload (secure-side position, host/zones.py).
     """
     from marilib.mari_protocol import NextProto
     from marilib.model import EdgeEvent
@@ -134,6 +137,8 @@ def open_mari(cfg: dict, username, password, on_frame, on_log=None, on_seen=None
             on_seen(data.header.source)
         if payload[:1] == bytes([MAGIC]):
             on_frame(data.header.source, data.header.next_proto, payload)
+        elif on_status is not None and payload[:1] == b"\x80" and data.header.next_proto == NextProto.SWARMIT_TESTBED:
+            on_status(data.header.source, payload)
         elif on_log is not None and data.header.next_proto == NextProto.SWARMIT_TESTBED:
             line = robot_log_line(payload)
             if line is not None:
@@ -224,6 +229,9 @@ def main():
         action="store_true",
         help="accept a device identity whose kid differs from the radio source address (debug)",
     )
+    import zones
+
+    zones.add_arguments(parser, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "zones.toml"))
     args = parser.parse_args()
 
     device = int(args.device, 16) if args.device else None
@@ -255,6 +263,10 @@ def main():
         legacy_cred=args.legacy_cred,
         bind=not args.no_bind,
     )
+    charger = zones.from_args(
+        args, sessions, log=lambda m: print(m, flush=True), on_event=publisher.publish if publisher else None
+    )
+    handler = charger or sessions
     send = None
     known: dict[int, float] = {}  # robot address -> time.monotonic() last heard or listed
     idents: dict[int, dict] = {}  # robot address -> {kid, pk, derive_ms} from its boot line
@@ -295,14 +307,19 @@ def main():
         if args.verbose:
             print(f"<- {src:016X} proto=0x{next_proto:02X} {payload.hex()}", flush=True)
         with lock:
-            reply = sessions.handle(src, payload)
+            reply = handler.handle(src, payload)
         if reply is not None and send is not None:
             if args.verbose:
                 print(f"-> {src:016X} {reply.hex()}", flush=True)
             send(src, reply)
 
+    def on_status(src: int, payload: bytes):
+        with lock:
+            charger.on_status(src, payload)
+
     mari, send = open_mari(
-        cfg, user, password, on_frame, on_log if publisher else None, on_seen
+        cfg, user, password, on_frame, on_log if publisher else None, on_seen,
+        on_status if charger else None,
     )
     who = f"{device:016X}" if device is not None else "any robot"
     print(f"EDHOC responder ready, waiting for message_1 from {who} (Ctrl-C to stop)")
