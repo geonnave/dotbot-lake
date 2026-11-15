@@ -354,11 +354,13 @@ const DATA = {
     note: "Builds on lakers-initiator (robot as LAKE Initiator over mari) and the per-robot identity on master.",
     live: {
       title: "Live status, 15 Nov 2026",
-      text: "Milestone 1 (hand-carried checkpoint, plain LAKE) is built and tested offline, not yet on hardware. The robots are not calibrated yet; without a fix the new image behaves like the Run image.",
+      text: "Milestone 1 (checkpoint, plain LAKE) runs on hardware with <b>simulated positions</b>: the robots are not calibrated yet, so positions come from dragging robots on the live page's Map layout. Merged into master.",
       items: [
-        "Built: steps 1 and 2 (SPIM4 forwarded, position bound, zone state machine in the robot image), step 3 (the charger in the responder), and the intrusion monitor of step 4. Not built: the map mode of step 4, which waits for the merge with master's sequence-diagram page.",
-        "Tests: 9 Rust unit tests for the state machine (host target), 16 Python tests for the charger, an offline run with simulated positions (host/zone_sim.py). The image builds at 50 652 B; the vector table holds SPIM4 at IRQ 10 and IPC at IRQ 42; the 16 veneers match the swarmit 0.12.0 release map.",
-        "Next, on hardware with Geo: calibrate in the c405-arena frame, flash, carry one allowed and one refused robot in and out."
+        "Built: steps 1 to 4. The server backend runs the charger with zones.toml; the page draws the arena and the charging station, robots can be dragged, and it shows sessions, refusals, intrusions and the billing log.",
+        "Simulated positions: the page's drag becomes a [0xED, 0x13, x, y] frame; the robot treats it like an LH2 fix with its own sequence (same state machine and debounce). A real fix younger than 2 s always wins; a simulated position expires 30 s after its last update. Marked sim / lh2 in the robot log, the events and on the page.",
+        "On hardware, 3 robots: 35DD dragged in turns purple then green, a session opens billed to its kid, dragged out it closes and a billing record is written; 58C2 (not allowed) turns red, refused, then an intrusion; 4E28 green; Run still works outside the zone and is ignored inside.",
+        "Tests: 14 Rust unit tests (state machine and the sim / LH2 merge), 24 Python tests for the charger and setpos, 17 for the responder. Image 51 476 B; the 16 veneers match the swarmit 0.12.0 release map.",
+        "Next, with Geo: LH2 calibration in the c405-arena frame and the same story carried by hand with real positions; then motion (step 5)."
       ]
     },
     tags: [["protocol", "<b>LAKE</b> <small>EDHOC</small>"], ["swarmit", "0.12.0"], ["pydotbot", "0.34.0"], ["lakers", "cac9ef7"], ["robots", "5 × DotBot v3"], ["arena", "2 × 2 m field"]]
@@ -612,6 +614,7 @@ const DATA = {
     lanes: { robot: { label: "robot", color: "var(--area-0)" }, server: { label: "server", color: "var(--area-1)" }, web: { label: "web", color: "var(--area-2)" }, all: { label: "both", color: "var(--bar-soft)" } },
     stepStatus: {
       built: { label: "built, offline-tested", color: "var(--s-Running)" },
+      hw: { label: "on hardware (sim positions)", color: "var(--s-Running)" },
       partial: { label: "partly built", color: "var(--s-Programming)" }
     },
     milestones: [
@@ -623,19 +626,19 @@ const DATA = {
       { n: 1, lane: "robot", start: 0, h: 2, title: "Fix SPIM4 IRQ, then position",
         p: "First the latent bug: forward SPIM4 (IRQ 10) to <code>swarmit_localization_handle_isr</code> before any robot is calibrated, or the first LH2 sweep lands in DefaultHandler and WDT0 resets the robot. Then bind <code>get_fix</code> and <code>handle_isr</code> in swarmit-nsc and log <code>pos x y seq</code> once a second.",
         done: "a calibrated robot keeps running, and pushed by hand logs positions that match the console map.",
-        status: "built", now: "SPIM4 (IRQ 10) forwards to swarmit_localization_handle_isr; every other unrouted IRQ is disabled and logged instead of hanging. get_fix / get_position bound; the robot logs pos x y seq once a second for a new fix." },
+        status: "built", now: "Not yet with a calibration. SPIM4 (IRQ 10) forwards to swarmit_localization_handle_isr; every other unrouted IRQ is disabled and logged instead of hanging. get_fix / get_position bound; the robot logs pos x y seq once a second for a new fix." },
       { n: 2, lane: "robot", start: 2, h: 3, title: "Checkpoint firmware, plain LAKE",
         p: "Zone rectangle + margin as constants generated from dotbot-lake's zones.toml; the zone state machine (Figure 2) driven by position alone; plain LAKE handshake on entering the margin; LED states; <code>zone ...</code> log lines.",
-        done: "carrying a robot in turns it yellow then green; a robot off the allow list turns red.",
-        status: "built", now: "lake-zone crate: zone baked from zones.toml at build time; 3 fresh fixes to enter at rect + 100 mm, 3 to leave at rect + 150 mm. Zone id in the frame ([0xED, 0x11, s, zone, message_1]); exit frame 0x12. No fix: zone logic off." },
+        done: "carrying a robot in turns it purple then green; a robot off the allow list turns red.",
+        status: "hw", now: "On hardware with simulated positions (setpos frame 0x13, Fuse: real fix wins). lake-zone crate: zone baked from zones.toml at build time; 3 fresh fixes to enter at rect + 100 mm, 3 to leave at rect + 150 mm. Zone id in the frame ([0xED, 0x11, s, zone, message_1]); exit frame 0x12. No fix: zone logic off." },
       { n: 3, lane: "server", start: 0, h: 3, title: "Charger V on the server",
         p: "The responder becomes the charger: reads zones.toml (rectangle, allow list, session seconds); session length in EAD_4; one session record per robot (device id, start, end) as the billing log; zone events; retained <code>zones</code> topic. Extend test_offline.",
         done: "offline tests cover grant, refusal, session contents and the billing record.",
-        status: "built", now: "host/zones.py wraps the responder without editing it: allow list by kid, refusal = message_3 error instead of message_4, session open / close billed to the kid, JSON-lines billing log. Session length in EAD_4 and the retained zones topic are left for later stages." },
+        status: "hw", now: "Runs in the server backend. host/zones.py wraps the responder without editing it: allow list by kid, refusal = message_3 error instead of message_4, session open / close billed to the kid, JSON-lines billing log, retained zones topic. Session length in EAD_4 is left for a later stage." },
       { n: 4, lane: "web", start: 3, h: 4, title: "Intrusion monitor + map mode",
         p: "Parse swarmit STATUS frames (1 Hz, secure-side position); raise <code>zone_intrusion</code>; map mode draws the field and the charging zone from the <code>zones</code> topic, robot states and sessions (Figure 6). Coordinate with the frontend work in main.",
         done: "a robot carried in by hand with the app stopped shows as an unbilled intruder.",
-        status: "partial", now: "Intrusion monitor built (STATUS position, once per entry, (0, 0) ignored), plus a STATUS-based close when the exit frame is lost. Map mode not built: web/ is being changed on master." },
+        status: "hw", now: "Intrusion monitor (STATUS or simulated position, 3 s grace, (0, 0) ignored) and a STATUS-based close when the exit frame is lost. Map mode on the live page: arena from zones.toml, draggable robots, sessions, billing panel." },
       { n: 5, lane: "robot", start: 5, h: 8, title: "Motion: Rust library in the C app",
         p: "Build the zone + LAKE logic as a Rust <code>staticlib</code> and link it into the C sandbox <code>dotbot</code> app with the SES/Docker build; check each waypoint segment against zone + margin; brake before message_1. Time-boxed to one day. Fallback only: a small pure-Rust go-to-point controller.",
         done: "a robot sent to the charger stops at the margin, waits, enters on green." },

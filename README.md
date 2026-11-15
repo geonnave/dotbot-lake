@@ -206,24 +206,55 @@ if it is on it, opens a charging session billed to that robot.
 - The zone rectangle is built into the firmware from `zones.toml`; the allow list is
   read by the charger when it starts.
 
-Built and tested offline, not yet on hardware:
+On hardware since 15 Nov 2026 with **simulated positions** (the robots are not calibrated
+yet): the server backend runs the charger, and the live page's **Map** layout draws the arena
+and the charging station from `zones.toml`. Drag a robot onto the station and the real robot
+runs the LAKE handshake with the real charger:
+
+- 35DDE85B43ECA461 and 4E28D141EC178D1B are on the allow list: purple, then green, and a
+  charging session opens, billed to the robot's kid. Dragged out, the session closes and a
+  billing record is written (`billing.jsonl` next to the backend's `worker.env`).
+- 58C2998D93247C0C is not: purple, then red, "refused"; left inside, it is flagged as an
+  intrusion after 3 s.
+- Run handshake still works outside the station; inside, the robot ignores it.
+
+### Simulated and real positions
+
+A drag publishes `{"cmd": "setpos", "target": <dev>, "x": mm, "y": mm}`; the backend sends
+the robot `[0xED, 0x13, x, y]` (at most one frame per robot per 0.4 s, the latest wins) and
+publishes the position at once, marked `pos_src: "sim"`. The robot feeds it to the same zone
+logic as a Lighthouse fix and logs `pos x=.. y=.. (sim)`. The real position always wins: a
+robot with an LH2 fix younger than 2 s ignores simulated ones, the backend stops sending them
+once the robot's STATUS frames carry a position, and the page shows that robot as `LH2` and
+not draggable. A simulated position expires on the robot 30 s after its last frame; the backend
+resends it every 10 s while it holds it. The page says when positions are simulated.
+
+### With Lighthouse
+
+1. Two LH2 base stations in view of the arena; run the calibration in the c405-arena frame
+   (`dotbot swarm calibrate-lh2 collect --site c405-arena ...`, then `push` with the robots
+   stopped, see `AGENTS.md`), then `dotbot swarm start`.
+2. Check that each robot logs `pos x=.. y=.. seq=.. (lh2)` (`dotbot swarm monitor`) and that
+   the page shows it with an `LH2` tag at the right place. The field and the station are in
+   mm in that frame (`zones.toml`): if the station is not where the robots read it, change
+   the rectangle there, rebuild and reflash (it is baked into the firmware), and redeploy
+   the backend.
+3. Carry robots in and out by hand. No reflash is needed to go from simulated to real
+   positions.
+
+Tests:
 
 ```sh
-cargo test -p lake-zone --target x86_64-unknown-linux-gnu   # or your host triple
-python host/test_zones.py                                   # charger: sessions, billing, intrusions
+cargo test -p lake-zone --target x86_64-unknown-linux-gnu   # zone logic and sim / LH2 merge
+python host/test_zones.py                                   # charger, setpos, page state
 python host/zone_sim.py                                     # the whole story, simulated positions
 ./scripts/build.sh lakers-initiator                         # the robot image, zones included
 ```
 
-On hardware, once the robots hold an LH2 calibration in the c405-arena frame: flash
-`lakers-initiator.bin`, run `host/responder.py --publish` (it loads `zones.toml`;
-stop the server backend first), and carry a robot into the zone. Details and the
-exact commands are in `AGENTS.md`.
-
 ## Next steps
 
-1. Charging zone on hardware: calibrate, carry robots in and out.
-2. Robot positions (LH2) and the charging zone on the page's map layout.
+1. Charging zone with real Lighthouse positions: calibrate, carry robots in and out.
+2. Moving robots (plan-zones step 5), then ELA.
 
 ## Credits
 

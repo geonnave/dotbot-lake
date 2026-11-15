@@ -15,7 +15,8 @@ dotbot-lake/
 ├── lake-zone/           no_std: charging-zone state machine; build.rs bakes [zones.charger] from zones.toml
 ├── zones.toml           charging zones (mm, site frame) and the charger's allow list
 ├── host/                responder.py (lakers-python responder), edhoc_frame.py, identity.py, events.py,
-│                        zones.py (the charger), zone_sim.py, test_offline.py, test_zones.py
+│                        zones.py (the charger), simpos.py (simulated positions), zone_sim.py,
+│                        test_offline.py, test_zones.py
 ├── server/              the responder as a deploy-server backend: start, requirements.txt, links to host/
 ├── web/                 live page (site/: index.html, app.js, style.css; build.py)
 ├── swarmit-nsc/         extern "C" bindings + vendored NSC import library (cmse_veneers.o)
@@ -286,7 +287,8 @@ address it comes from.
 
 ## Charging zone, milestone 1 (robots carried by hand)
 
-Plan: `plan-zones.html`. Built and tested offline; not yet run on hardware.
+Plan: `plan-zones.html`. On hardware since 15 Nov 2026 with simulated positions (next
+section); not yet with real Lighthouse positions.
 
 - **IRQ audit (swarmit 0.12.0 `device/bootloader/Source/main.c`).** Before jumping to
   the app the bootloader retargets to the non-secure world the 27 IRQs of
@@ -350,6 +352,57 @@ Plan: `plan-zones.html`. Built and tested offline; not yet run on hardware.
   LAKE through the real charger). `host/zone_sim.py`'s `ZoneFsm` mirrors `lake-zone`;
   keep them in sync.
 
+## Simulated positions (demo without Lighthouse)
+
+- **Frame.** `[0xED, 0x13, x i32 LE, y i32 LE]`, host to robot, no session byte, mm in the
+  site frame (`frame.rs` `KIND_SETPOS`, `host/simpos.py` `encode_setpos`; a test checks
+  both). Compiled in always.
+- **Robot.** `lake_zone::Fuse` merges the LH2 fix and the simulated position into one
+  stream for `ZoneFsm::on_fix`, each sample with its own sequence: a fresh LH2 fix is
+  always a sample; while the last one is younger than 2 s (`REAL_WINS_US`) the simulated
+  position is ignored (logged once: `pos: sim position ignored, the LH2 fix is recent`);
+  otherwise a simulated position counts as a fresh fix at every 100 ms poll (same 3-sample
+  debounce), and expires 30 s (`SIM_TTL_US`) after its last frame. Coordinates are clamped
+  to at least 1 mm ((0, 0) means no fix). Setpos frames are taken at any time, also during
+  a handshake and from the post-handshake drain (`App::take_setpos`). Logs: `pos x= y=
+  seq= (lh2)` for a new solve, `pos x= y= (sim)` when the simulated position changes, both
+  at most once a second.
+- **Log lines are two slotframes apart** (`LOG_SLOTS`). The network core has one log buffer;
+  with one slotframe between two lines the first was lost (every `zone .. left` line before
+  a `pos` line, 15 Nov 2026).
+- **Backend** (`host/simpos.py`, called by `responder.py`): page command `{"cmd": "setpos",
+  "target", "x", "y"}` on `.../cmd` (the lake-web login can write it). Only known robots,
+  inside the field + 200 mm; at most one frame per robot per 0.4 s (a node gets about one
+  downlink slot per ~265 ms slotframe, and setpos frames at 4/s cost a robot message_2 three
+  times), the rest coalesced so the drop lands; nothing while that robot's zone handshake
+  runs (`Charger.busy`); a held position is resent every 10 s. Each accepted command is
+  published at once as `{"ev": "pos", "pos_src": "sim"}`. A STATUS position (real) from a
+  robot drops its held simulated one, and setpos is refused for 3 s after one; STATUS
+  positions go out as `pos` with `pos_src: "lh2"` (on a 10 mm move, or every 5 s). The held
+  positions feed `Charger.on_position` once a second, as STATUS does for real ones. At start
+  the backend reads the retained `.../pos/<dev>` and holds the simulated ones again.
+- **Topics added**: `.../pos/<dev>` (retained, last pos / robot_pos), `.../zones` (retained,
+  `Charger.state()`: field, zones, allow lists, open sessions, last 20 closed (reloaded from
+  the billing log at start), intruding, refused, and each robot's last zone exit). Events
+  added: `pos`, `robot_pos`, `zone_left` (from the robot's log line and from the charger
+  itself, since a log line can be lost).
+- **Charger changes**: `intrude_after_s` (3 s in the backend; 0, immediate, in the tests):
+  a robot must stay inside unbilled and not asking that long; the clock restarts on a zone
+  request and on a refusal. The backend runs `--zones` with the `zones.toml` shipped in
+  `server/` and `--billing-log billing.jsonl` in its working folder
+  (`/srv/apps-data/dotbot-lake/`).
+- **Page** (`web/site/app.js`): Map layout from `.../zones` (arena to scale, "Charging
+  station" with the entry margin dashed), robots with a SIM or LH2 tag, dragged with pointer
+  events (setpos at most every 250 ms, last position always sent), a "No position" tray,
+  zone badges (charging and billed kid with elapsed time, refused, intrusion), a billing
+  panel, the simulated-positions banner. A robot whose LH2 position is under 5 s old cannot
+  be dragged. Replay demo has a local map scenario (one demo robot not allowed).
+- **Hardware check, 15 Nov 2026** (3 robots, uncalibrated): 35DDE85B43ECA461 dragged in,
+  purple then green, session billed to its kid, dragged out, closed (`left`) and written to
+  the billing log; 58C2998D93247C0C refused (message_3 error), intrusion 3 s later;
+  4E28D141EC178D1B accepted; a Run trigger inside the zone ignored, outside OK. Once, 4E28
+  went silent and came back with both cores reset ("soft-reset"), not reproduced.
+
 ## Flash and monitor
 
 Run from this directory so `dotbot.toml` is found (`dotbot config show` prints what
@@ -371,10 +424,10 @@ python host/responder.py -d <robot address>   # or no -d: any robot
 dotbot swarm monitor                          # the robot's "hs N ... OK ... key=" lines
 ```
 
-Charging zone (milestone 1). The robots need an LH2 calibration in the c405-arena
-frame and two base stations in view; without one, the image behaves like the Run
-image (the zone logic stays off). Only one responder per swarm: stop the backend,
-which does not run the charger yet.
+Charging zone (milestone 1) with real positions. The robots need an LH2 calibration in
+the c405-arena frame and two base stations in view; without one, only simulated
+positions (the page's Map layout) drive the zone logic. The server backend runs the
+charger, so a local responder is only needed to debug (then stop the backend first).
 
 ```sh
 dotbot swarm stop                             # robots back to the bootloader
@@ -382,10 +435,9 @@ dotbot swarm calibrate-lh2 collect --site c405-arena --tag zones   # or reuse a 
 dotbot swarm stop                             # push refuses robots running an app
 dotbot swarm calibrate-lh2 push zones --site c405-arena
 dotbot swarm status                           # robots READY, LH2 calibration listed
-dotbot swarm flash lakers-zones.bin -y -s     # or lakers-initiator.bin after a build
-ssh geo@2.31.170.181 'sudo systemctl stop app-worker@dotbot-lake'
-python host/responder.py --publish --billing-log billing.jsonl   # charger from zones.toml
-dotbot swarm monitor                          # pos, zone ..., hs ... lines
+dotbot swarm start                            # the robots already run lakers-initiator.bin
+                                              # (after a zones.toml rectangle change: build, flash)
+dotbot swarm monitor                          # pos ... (lh2), zone ..., hs ... lines
 ```
 
 One-time provisioning, cabled, when a board is not on swarmit 0.12.0:
@@ -402,10 +454,9 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 - Per-device identity and Run-triggered handshakes work on hardware (15 Nov 2026, robots
   35DDE85B43ECA461 and 58C2998D93247C0C, later 4E28D141EC178D1B too).
 - Robot positions on the live page.
-- Charging zone milestone 1 (plan-zones steps 1 to 4 without the map mode) is built
-  and tested offline, not yet on hardware. Next: Geo calibrates, carries robots in
-  and out; then the map mode in `web/` and the backend with `--zones`, after the
-  merge with master's sequence-diagram work.
+- Charging zone milestone 1 (plan-zones steps 1 to 4, map mode included) works on
+  hardware with simulated positions (15 Nov 2026). Next: Geo calibrates and carries
+  robots in and out with real LH2 positions; then motion (step 5) and ELA.
 
 ## Rules
 

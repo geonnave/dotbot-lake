@@ -312,7 +312,7 @@ const DATA = {
     { n: 4, title: "Server and live page", status: "done", items: [
       "Own MQTT broker on the deploy server, TLS only, two users",
       "Responder runs as a server backend; only the gateway runs locally",
-      "Web page: swarm grid, live LED states, message animation, replay demo; map mode later with Lighthouse positions",
+      "Web page: swarm grid, live LED states, message animation, replay demo; map mode with the charging station (phase 6)",
       "Robots wait idle; Run handshake and Run all buttons on the page, rate-limited on the server"
     ]},
     { n: 5, title: "Per-robot identity", status: "done", items: [
@@ -321,13 +321,19 @@ const DATA = {
       "On 2 robots: kid equals the radio address, server checks it (bind=ok), a different key per robot",
       "Rust and Python derivations agree; image 47.4 KB, flashed over the air"
     ]},
-    { n: 6, title: "Swarm, then ELA", status: "next", items: [
+    { n: 6, title: "Charging zone", status: "done", items: [
+      "A robot may charge only in the charging station: LAKE handshake at the line, allow list by kid, session billed to the robot",
+      "On 3 robots with simulated positions: drag a robot on the page's map, the real robot asks the real charger",
+      "Allowed robots green and billed, the other one red and refused, intrusion flagged",
+      "Real Lighthouse positions next: they always win over simulated ones"
+    ]},
+    { n: 7, title: "Swarm, then ELA", status: "next", items: [
       "5 robots at once",
       "Measure time until N robots are done after Run all",
       "ELA: server as V, enrollment server W authorizes each robot, robot as U"
     ]}
   ],
-  roadmapCaption: "<b>Figure 4. Roadmap.</b> Phases 1 to 5 ran on hardware today.",
+  roadmapCaption: "<b>Figure 4. Roadmap.</b> Phases 1 to 6 ran on hardware today (phase 6 with simulated positions).",
   scale: {
     title: "Scale note",
     text: "The downlink is the bottleneck, not the uplink. A huge schedule has 12 downlink cells per ~265 ms slotframe: about 45 downlink messages per second for the whole swarm, and each handshake needs 2. Fine for 5 robots; it matters at 100."
@@ -338,7 +344,7 @@ const DATA = {
     { part: "Approach", t: "LAKE (EDHOC) on the robot", d: "lakers (Rust) on the nRF5340 as Initiator; gateway and MQTT broker carry it to a lakers-python Responder.", f: "Figure 1" },
     { part: "Approach", t: "The handshake on the wire", d: "Four messages in a 4-field frame; per-robot keys derived from the device id, checked against the radio address.", f: "Figure 2" },
     { part: "Results", t: "It runs, and here is the time", d: "813 ms self-test, 402 ms robot crypto, 1.5 to 1.7 s end to end; radio and MQTT dominate.", f: "Figure 3" },
-    { part: "Results", t: "Status and lessons", d: "Phases 1 to 5 on hardware: per-robot keys on 2 robots, handshakes on demand from the page, OTA in 24 s, retries proven, stale NSC veneers found and fixed; next is 5 robots, then ELA.", f: "Figure 4" },
+    { part: "Results", t: "Status and lessons", d: "Phases 1 to 6 on hardware: per-robot keys on 3 robots, handshakes on demand from the page, OTA in 24 s, retries proven, stale NSC veneers found and fixed, the charging zone with simulated positions; next is real Lighthouse positions, 5 robots, then ELA.", f: "Figure 4" },
     { part: "Conclusion", t: "Platforms", d: "DotBot robots and the lakers LAKE (EDHOC) library are open source. Scan to get them.", f: "QR codes below", qr: true }
   ],
   qr: [
