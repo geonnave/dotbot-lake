@@ -226,12 +226,15 @@ const resends = (hs) => Math.max(hs.hostDup || 0, hs.robotResends || 0);
 function addStep(r, hs, ev, seed, step) {
   const key = `${ev.ev}|${ev.t}|${ev.msg || ""}|${ev.n || ""}|${step.part || ""}`;
   if (hs.stepKeys.has(key)) return;
-  if (!hs.steps.length && r.trig && !r.trig.used && step.t >= r.trig.t && step.t - r.trig.t < APP.timing.triggerFreshMs) {
+  if (r.trig && !r.trig.used && step.t >= r.trig.t && step.t - r.trig.t < APP.timing.triggerFreshMs && !hs.steps.some((x) => x.label === "trigger")) {
     r.trig.used = true;
     hs.steps.push({ ...r.trig.step, showAt: seed ? 0 : r.trig.step.showAt });
   }
   hs.stepKeys.add(key);
   hs.steps.push({ ...step, showAt: seed ? 0 : nextShow(r) });
+  // Retained topics arrive in any order (last/<dev> before seq/<dev>): keep seeded steps in time order,
+  // and let the Sequence view redraw (hs.rev is part of its panel key).
+  if (seed) { hs.steps.sort((a, b) => a.t - b.t); hs.rev = (hs.rev || 0) + 1; }
 }
 function nextShow(r) {
   const now = Date.now();
@@ -810,7 +813,7 @@ function resultsHtml(r, hs) {
 function renderSequence(panel, r, now) {
   const T = APP.text.seq;
   const hs = r.hs[r.hs.length - 1];
-  const id = `${S.mode}|${r.dev}|${hs ? `${hs.s}|${hs.t0}` : "none"}`;
+  const id = `${S.mode}|${r.dev}|${hs ? `${hs.s}|${hs.t0}|${hs.rev || 0}` : "none"}`;
   if (panel.dataset.hs !== id) {
     panel.dataset.hs = id;
     panel._html = null;
