@@ -14,6 +14,11 @@ ASCII). The robot picks `session` for each handshake attempt; the host echoes it
 the frame to send back (or None). It is idempotent for retransmissions: a
 repeated message_1 or message_3 gets the cached message_2 or message_4 again,
 so a lost downlink costs one robot timeout, not the handshake.
+
+`on_event`, when set, gets one small dict per step (message received or sent,
+resend, OK, failure) for the live web view (host/events.py). Events carry only
+the robot address, session, message sizes, timings and the 4-byte key
+fingerprint, never the PRK_out, the OSCORE master secret or the salt.
 """
 
 from __future__ import annotations
@@ -53,6 +58,13 @@ CRED_R = bytes.fromhex(
     "E0108C224C51EABF6072"
 )
 R = bytes.fromhex("72cc4761dbd4c78f758931aa589d348d1ef874a7e303ede2f140dcf3e6aa4aac")
+
+
+def responder_credentials(src: int) -> tuple[bytes, bytes, bytes]:
+    """(R, CRED_R, CRED_I): the host's key and credential, and the credential it
+    expects from robot `src`. One shared test pair for every robot for now;
+    per-robot identities plug in here (and only here)."""
+    return R, CRED_R, CRED_I
 
 
 def encode(kind: int, session: int, payload: bytes = b"") -> bytes:
@@ -113,8 +125,14 @@ class ResponderSessions:
 
     log: Callable[[str], None] = print
     on_result: Callable[[Result], None] | None = None
+    on_event: Callable[[dict], None] | None = None
+    credentials: Callable[[int], tuple[bytes, bytes, bytes]] = responder_credentials
     clock: Callable[[], float] = time.monotonic
     sessions: dict[tuple[int, int], _Session] = field(default_factory=dict)
+
+    def _event(self, src: int, session: int, ev: str, **fields) -> None:
+        if self.on_event is not None:
+            self.on_event({"dev": f"{src:016X}", "s": f"{session:02X}", "ev": ev, **fields})
 
     def handle(self, src: int, frame: bytes) -> bytes | None:
         decoded = decode(frame)
@@ -128,7 +146,9 @@ class ResponderSessions:
             return self._message_3(src, session, payload, tag)
         if kind == KIND_ERROR:
             code = payload[0] if payload else 0
-            self.log(f"{tag}: {ERR_ROBOT.get(code, f'robot error {code}')}")
+            reason = ERR_ROBOT.get(code, f"robot error {code}")
+            self.log(f"{tag}: {reason}")
+            self._event(src, session, "fail", reason=reason)
             self.sessions.pop((src, session), None)
             return None
         self.log(f"{tag}: ignoring frame kind {kind}")
@@ -140,22 +160,27 @@ class ResponderSessions:
         if known is not None and known.message_1 == m1:
             known.dup_m1 += 1
             self.log(f"{tag}: message_1 again (#{known.dup_m1 + 1}), resending message_2")
+            self._event(src, session, "resend", msg=1, n=known.dup_m1 + 1, size=len(m1))
             return encode(KIND_M2, session, known.message_2)
         # Keep only the latest session per robot.
         for old in [k for k in self.sessions if k[0] == src]:
             del self.sessions[old]
         t_m1 = self.clock()
+        self._event(src, session, "m1", size=len(m1))
         c0 = time.perf_counter()
         try:
-            responder = lakers.EdhocResponder(r=R, cred_r=CRED_R)
+            r, cred_r, _cred_i = self.credentials(src)
+            responder = lakers.EdhocResponder(r=r, cred_r=cred_r)
             _c_i, _ead_1 = responder.process_message_1(m1)
             m2 = responder.prepare_message_2(lakers.CredentialTransfer.ByReference, None)
         except Exception as exc:  # lakers raises ValueError("EDHOCError::...")
             self.log(f"{tag}: message_1 rejected: {exc}")
+            self._event(src, session, "fail", reason="message_1 rejected", at=1)
             return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_1]))
         cpu = time.perf_counter() - c0
         self.sessions[key] = _Session(responder, bytes(m1), bytes(m2), t_m1, cpu)
         self.log(f"{tag}: message_1 ({len(m1)} B) -> message_2 ({len(m2)} B)")
+        self._event(src, session, "m2", size=len(m2), cpu_ms=round(cpu * 1000, 2))
         return encode(KIND_M2, session, m2)
 
     def _message_3(self, src: int, session: int, m3: bytes, tag: str) -> bytes | None:
@@ -167,20 +192,24 @@ class ResponderSessions:
             if sess.message_3 == m3:
                 sess.dup_m3 += 1
                 self.log(f"{tag}: message_3 again (#{sess.dup_m3 + 1}), resending message_4")
+                self._event(src, session, "resend", msg=3, n=sess.dup_m3 + 1, size=len(m3))
                 return encode(KIND_M4, session, sess.message_4)
             self.log(f"{tag}: a different message_3 after completion, ignored")
             return None
         t_m3 = self.clock()
+        self._event(src, session, "m3", size=len(m3))
         c0 = time.perf_counter()
         try:
             id_cred_i, _ead_3 = sess.responder.parse_message_3(m3)
-            valid_cred_i = lakers.credential_check_or_fetch(id_cred_i, CRED_I)
+            _r, _cred_r, cred_i = self.credentials(src)
+            valid_cred_i = lakers.credential_check_or_fetch(id_cred_i, cred_i)
             prk_out = sess.responder.verify_message_3(valid_cred_i)
             m4 = sess.responder.prepare_message_4()
             secret = sess.responder.edhoc_exporter(0, [], 16)
             salt = sess.responder.edhoc_exporter(1, [], 8)
         except Exception as exc:
             self.log(f"{tag}: message_3 rejected: {exc}")
+            self._event(src, session, "fail", reason="message_3 rejected", at=3)
             del self.sessions[(src, session)]
             return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_3]))
         sess.cpu += time.perf_counter() - c0
@@ -200,4 +229,15 @@ class ResponderSessions:
         )
         if self.on_result is not None:
             self.on_result(result)
+        self._event(src, session, "m4", size=len(m4))
+        self._event(
+            src,
+            session,
+            "ok",
+            sizes=list(result.sizes),
+            ms=round(result.m1_to_m3_ms),
+            host_cpu_ms=round(result.host_cpu_ms, 2),
+            resent_m1=result.dup_m1,
+            key=result.key_id,
+        )
         return encode(KIND_M4, session, m4)

@@ -1,0 +1,11 @@
+#!/bin/sh
+# dotbot-lake backend: host/responder.py with --publish, run by app-worker@dotbot-lake on the deploy server
+# (geo-apps infra, RUNBOOK.md "App workers"). The .py files here are symlinks to host/; deploy copies them
+# as files. Config comes from the unit's EnvironmentFile (server only, not in git):
+#   CONN               broker, e.g. mqtts://mqtt.fedrecheski.com:8883
+#   SWARM_ID           mari network id (4 hex digits)
+#   DOTBOT_MQTT_USER / DOTBOT_MQTT_PASS   the lake-responder login
+#   RESPONDER_ARGS     optional extra flags, e.g. "-d 35DDE85B43ECA461"
+here="$(dirname "$0")"
+# shellcheck disable=SC2086
+exec "$here/../venv/bin/python" -u "$here/responder.py" --conn "$CONN" --swarm-id "$SWARM_ID" --publish ${RESPONDER_ARGS:-}

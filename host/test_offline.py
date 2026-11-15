@@ -132,6 +132,42 @@ def test_foreign_frames_are_ignored():
     assert host.handle(ROBOT, b"\x10\x05Hello") is None
 
 
+def test_events_carry_no_secrets():
+    from events import clean, parse_robot_log
+
+    events = []
+    host = ResponderSessions(log=lambda _m: None, on_event=events.append)
+    robot = Robot(session=0x21)
+    f1 = robot.message_1()
+    m2 = host.handle(ROBOT, f1)
+    host.handle(ROBOT, f1)  # a resent message_1
+    robot.finish(host.handle(ROBOT, robot.message_3(m2)))
+    assert [e["ev"] for e in events] == ["m1", "m2", "resend", "m3", "m4", "ok"]
+    ok = events[-1]
+    assert ok["dev"] == f"{ROBOT:016X}" and ok["s"] == "21" and ok["resent_m1"] == 1
+    assert ok["sizes"] == [37, 45, 19, 9] and len(ok["key"]) == 8
+    secrets = {bytes(robot.prk_out).hex()}
+    sec = robot.initiator.edhoc_exporter(0, [], 16)
+    salt = robot.initiator.edhoc_exporter(1, [], 8)
+    secrets |= {bytes(sec).hex(), bytes(salt).hex()}
+    for e in events:
+        assert clean(e) == e, e  # nothing outside the allowed keys
+        text = repr(e).lower()
+        assert not any(x in text for x in secrets), e
+    assert "secret" not in clean({"ev": "ok", "secret": "00"})
+    assert "key" not in clean({"ev": "ok", "key": "00" * 16})  # only a 4-byte fingerprint
+
+    line = "hs 6 s=03: OK m1=37 m2=45 m3=19 m4=9 tx=1/1 t=1490ms cpu=402ms key=e89ddb1e"
+    e = parse_robot_log(ROBOT, line)
+    assert e["ev"] == "robot_ok" and e["cpu_ms"] == 402 and e["t_ms"] == 1490
+    assert e["key"] == "e89ddb1e" and e["s"] == "03" and e["run"] == 6
+    e = parse_robot_log(ROBOT, "hs 7 s=04: no m4, resend m3 (2/4)")
+    assert (e["ev"], e["msg"], e["n"], e["of"]) == ("robot_resend", 3, 2, 4)
+    e = parse_robot_log(ROBOT, "hs 8 s=05: FAIL no m2 after 4 sends")
+    assert e["ev"] == "robot_fail" and e["reason"] == "no m2 after 4 sends"
+    assert parse_robot_log(ROBOT, "lakers-initiator: EDHOC initiator") is None
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

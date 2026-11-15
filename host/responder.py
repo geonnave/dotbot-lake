@@ -11,6 +11,8 @@ robot that sent it.
 
     python host/responder.py                       # any robot
     python host/responder.py -d 35DDE85B43ECA461   # one robot
+    python host/responder.py --publish             # also publish live events
+                                                   # for the web view (events.py)
 
 It does not touch the robot's state: start the app with `dotbot swarm start`
 (or flash with -s) and watch `dotbot swarm monitor` in another terminal for
@@ -59,25 +61,47 @@ def resolve_connection(conn_flag: str | None, swarm_flag: str | None):
     return conn.value, swarm.value, credentials.username, credentials.password
 
 
-def open_mari(conn: str, swarm_id: str | None, username, password, on_frame):
+def mari_config(conn: str, swarm_id: str | None) -> dict:
+    """swarmit's own conn-string translation, as pydotbot does."""
+    from swarmit.cli.main import DEFAULTS, _conn_to_config
+
+    return {**DEFAULTS, **_conn_to_config(conn, swarm_id)}
+
+
+def robot_log_line(payload: bytes) -> str | None:
+    """The text of a swarmit SWARMIT_EVENT_LOG payload (the robot's log line)."""
+    from dotbot_utils.protocol import Packet
+    from swarmit.testbed.protocol import PayloadType
+
+    try:
+        packet = Packet.from_bytes(payload)
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if packet.payload_type != PayloadType.SWARMIT_EVENT_LOG:
+        return None
+    return bytes(packet.payload.data).decode("ascii", "replace")
+
+
+def open_mari(cfg: dict, username, password, on_frame, on_log=None):
     """A MarilibCloud (broker) or MarilibEdge (serial gateway) and its send function.
 
-    `on_frame(src, payload)` gets every NODE_DATA payload that starts with our
-    magic byte. Uses swarmit's own conn-string translation, as pydotbot does.
+    `on_frame(src, next_proto, payload)` gets every NODE_DATA payload that
+    starts with our magic byte; `on_log(src, line)`, if set, gets the robots'
+    swarmit log lines (what `dotbot swarm monitor` shows).
     """
     from marilib.mari_protocol import NextProto
     from marilib.model import EdgeEvent
-    from swarmit.cli.main import DEFAULTS, _conn_to_config
-
-    cfg = {**DEFAULTS, **_conn_to_config(conn, swarm_id)}
 
     def on_event(event, data):
         if event != EdgeEvent.NODE_DATA:
             return
         payload = bytes(data.payload)
-        if payload[:1] != bytes([MAGIC]):
-            return
-        on_frame(data.header.source, data.header.next_proto, payload)
+        if payload[:1] == bytes([MAGIC]):
+            on_frame(data.header.source, data.header.next_proto, payload)
+        elif on_log is not None and data.header.next_proto == NextProto.SWARMIT_TESTBED:
+            line = robot_log_line(payload)
+            if line is not None:
+                on_log(data.header.source, line)
 
     if cfg["adapter"] == "cloud":
         from dotbot.mqtt_tls import allow_unverified_broker
@@ -113,15 +137,16 @@ def open_mari(conn: str, swarm_id: str | None, username, password, on_frame):
     return mari, send
 
 
-def print_result(r: Result):
+def print_result(r: Result, secrets: bool = False):
     s = r.sizes
     print(
         f"{r.src:016X} s={r.session:02X}: OK m1={s[0]} m2={s[1]} m3={s[2]} m4={s[3]} "
         f"m1->m3 {r.m1_to_m3_ms:.0f} ms (host cpu {r.host_cpu_ms:.1f} ms, "
         f"resent m1 x{r.dup_m1}) key={r.key_id}"
     )
-    print(f"    OSCORE master secret {r.secret.hex()}  salt {r.salt.hex()}")
-    print(f"    PRK_out {r.prk_out.hex()}")
+    if secrets:
+        print(f"    OSCORE master secret {r.secret.hex()}  salt {r.salt.hex()}")
+        print(f"    PRK_out {r.prk_out.hex()}")
     sys.stdout.flush()
 
 
@@ -130,15 +155,51 @@ def main():
     parser.add_argument("-d", "--device", help="only answer this robot (hex address)")
     parser.add_argument("--conn", help="override conn (mqtt[s]://host:port or serial port)")
     parser.add_argument("--swarm-id", help="override swarm_id (hex)")
-    parser.add_argument("-v", "--verbose", action="store_true", help="print every frame")
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="print every frame and the derived secrets"
+    )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="publish live events (no secrets) to dotbot-lake/<swarm_id>/... on the broker",
+    )
     args = parser.parse_args()
 
     device = int(args.device, 16) if args.device else None
     conn, swarm_id, user, password = resolve_connection(args.conn, args.swarm_id)
+    cfg = mari_config(conn, swarm_id)
+
+    publisher = None
+    if args.publish:
+        if cfg["adapter"] != "cloud":
+            sys.exit("--publish needs a broker conn (mqtt[s]://...)")
+        from dotbot.mqtt_tls import insecure_requested
+        from events import EventPublisher, parse_robot_log
+
+        publisher = EventPublisher(
+            cfg["mqtt_host"],
+            cfg["mqtt_port"],
+            cfg["mqtt_use_tls"],
+            user,
+            password,
+            swarm_id,
+            insecure=insecure_requested(),
+        )
 
     lock = threading.Lock()
-    sessions = ResponderSessions(log=lambda m: print(m, flush=True), on_result=print_result)
+    sessions = ResponderSessions(
+        log=lambda m: print(m, flush=True),
+        on_result=lambda r: print_result(r, secrets=args.verbose),
+        on_event=publisher.publish if publisher else None,
+    )
     send = None
+
+    def on_log(src: int, line: str):
+        if device is not None and src != device:
+            return
+        event = parse_robot_log(src, line)
+        if event is not None:
+            publisher.publish(event)
 
     def on_frame(src: int, next_proto: int, payload: bytes):
         if device is not None and src != device:
@@ -152,7 +213,7 @@ def main():
                 print(f"-> {src:016X} {reply.hex()}", flush=True)
             send(src, reply)
 
-    mari, send = open_mari(conn, swarm_id, user, password, on_frame)
+    mari, send = open_mari(cfg, user, password, on_frame, on_log if publisher else None)
     who = f"{device:016X}" if device is not None else "any robot"
     print(f"EDHOC responder ready, waiting for message_1 from {who} (Ctrl-C to stop)")
     try:
@@ -161,6 +222,9 @@ def main():
             mari.update()
     except KeyboardInterrupt:
         pass
+    finally:
+        if publisher is not None:
+            publisher.close()
 
 
 if __name__ == "__main__":

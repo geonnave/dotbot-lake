@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DotBot EDHOC Live</title>
+<meta name="description" content="Live EDHOC (RFC 9528) handshakes between a swarm of DotBots running lakers and a host Responder.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-56 -27 112 112'%3E%3Cpath fill='%2322c55e' d='M42-11.5V-18.5H-42V-11.5L-43-10.5H-47V27.5H-28.5V76.5H28.5V27.5H47V-10.5H43Z'/%3E%3Ccircle r='9' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=__BUILD__">
+</head>
+<body data-mode="live">
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1 id="title"></h1>
+      <p id="subtitle"></p>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pill-broker" data-on="wait"><i></i><span></span></span>
+      <span class="pill" id="pill-responder" data-on="wait"><i></i><span></span></span>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Data source">
+      <button id="mode-live" aria-pressed="true">Live</button>
+      <button id="mode-demo" aria-pressed="false">Replay demo</button>
+    </div>
+    <div class="seg" role="group" aria-label="Layout">
+      <button id="layout-grid" aria-pressed="true">Grid</button>
+      <button id="layout-map" aria-pressed="false" disabled title="Needs robot positions (LH2)">Map</button>
+    </div>
+  </div>
+
+  <div class="demo-banner" id="demo-banner"></div>
+  <div class="hint" id="hint"><span id="hint-text"></span><button id="hint-demo"></button></div>
+
+  <section class="stats" id="stats" aria-label="Swarm stats"></section>
+
+  <section class="stage" id="stage" aria-label="Robots and the host responder">
+    <svg class="links" id="links" aria-hidden="true"></svg>
+    <div class="node server" id="server">
+      <div class="box">
+        <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+          <rect x="3" y="4" width="24" height="9" rx="2" fill="var(--elevated)" stroke="var(--muted)" stroke-width="1.4"/>
+          <rect x="3" y="16" width="24" height="9" rx="2" fill="var(--elevated)" stroke="var(--muted)" stroke-width="1.4"/>
+          <circle id="srv-led1" cx="8" cy="8.5" r="1.8" fill="var(--idle)"/>
+          <circle id="srv-led2" cx="8" cy="20.5" r="1.8" fill="var(--idle)"/>
+          <path d="M13 8.5h10M13 20.5h10" stroke="var(--muted)" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <div class="t"><b id="srv-name"></b><span id="srv-sub"></span></div>
+      </div>
+    </div>
+    <div class="empty" id="empty"></div>
+  </section>
+
+  <div class="legend" id="legend"></div>
+
+  <h2 id="feed-title"></h2>
+  <ul class="feed" id="feed"></ul>
+
+  <footer id="footer"></footer>
+</div>
+
+<div class="sheet-bg" id="sheet-bg"></div>
+<aside class="sheet" id="sheet" role="dialog" aria-modal="false" aria-label="Robot details">
+  <div class="grab"></div>
+  <div id="sheet-body"></div>
+</aside>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.10.1/mqtt.min.js"></script>
+<script src="app.js?v=__BUILD__"></script>
+</body>
+</html>

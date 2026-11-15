@@ -1,0 +1,699 @@
+/* dotbot-lake live view: a swarm of DotBots running EDHOC (lakers) against the host Responder.
+ *
+ * Data: the responder (host/responder.py --publish, see host/events.py) publishes one JSON event per
+ * step on dotbot-lake/<swarm>/events, the last finished handshake on .../last (retained) and its own
+ * status on .../responder (retained, LWT). This page reads them over MQTT/websocket with the read-only
+ * lake-viewer login it gets from data/viewer.json (written on the server, not in git).
+ *
+ * All text and settings live in APP below. The robot drawing is ported from PyDotBot console-web
+ * BotGlyph.tsx (Inria, BSD-3-Clause), with the dotbot-v3 board record from PyDotBot dotbot/robots.py.
+ */
+"use strict";
+
+const APP = {
+  text: {
+    title: "DotBot <b>EDHOC</b> live",
+    subtitle: "lakers (Rust EDHOC, RFC 9528) on each robot, a lakers-python Responder on the server",
+    server: "EDHOC Responder",
+    serverSub: { live: "lakers-python · server", demo: "simulated" },
+    broker: { on: "Broker connected", off: "Broker offline", wait: "Broker connecting" },
+    responder: { on: "Responder online", off: "Responder offline", wait: "Responder unknown", demo: "Responder simulated" },
+    demoBanner: "<b>DEMO</b> Replay of simulated data: 5 robots, no hardware. Switch to Live for the real swarm.",
+    hintNoData: "No live handshakes yet.",
+    hintOffline: "The responder is offline, so no robot can finish a handshake.",
+    hintButton: "Play the replay demo",
+    empty: { live: "Waiting for the first message_1 from a robot", demo: "Starting the demo swarm" },
+    feedTitle: "Recent handshakes",
+    feedNone: "Finished handshakes appear here.",
+    stats: ["robots", "OK now", "success", "median"],
+    state: { idle: "idle", running: "handshake", ok: "OK", fail: "FAIL", quiet: "quiet" },
+    legend: [
+      ["off", "LED off: not running a handshake"],
+      ["yellow", "yellow: handshake running"],
+      ["green", "green: OK, keys derived"],
+      ["red", "red: failed"],
+    ],
+    footer:
+      'EDHOC (<a href="https://www.rfc-editor.org/rfc/rfc9528" target="_blank" rel="noopener">RFC 9528</a>) with ' +
+      '<a href="https://github.com/lake-rs/lakers" target="_blank" rel="noopener">lakers</a> on ' +
+      '<a href="https://pydotbot.readthedocs.io/" target="_blank" rel="noopener">DotBots</a> (Inria AIO), ' +
+      "inside the swarmit TrustZone sandbox, over the Mari radio. Message sizes in bytes. " +
+      "The key fingerprint is the first 4 bytes of SHA-256(OSCORE master secret || salt); no secret leaves either side.",
+  },
+  broker: {
+    viewer: "data/viewer.json", // { path, username, password }, served from the server's data folder
+    topics: ["dotbot-lake/+/events", "dotbot-lake/+/last", "dotbot-lake/+/responder"],
+    reconnectMs: 4000,
+  },
+  timing: {
+    pulseMs: 620, // one message travelling between a robot and the server
+    quietAfterMs: 20000, // no event for this long: the robot is quiet, LED shown off
+    hintAfterMs: 6000,
+    historyMax: 40,
+    feedMax: 8,
+  },
+  layout: { pad: 16, gap: 14, serverY: 42, maxCellOne: 230, maxCell: 200, minCellNarrow: 96, narrowBelow: 560 },
+  led: { off: "#161616", yellow: "#facc15", green: "#22c55e", red: "#ef4444" },
+  body: { idle: "var(--idle)", running: "var(--warn)", ok: "var(--ok)", fail: "var(--err)" },
+  msg: { up: "var(--msg-up)", down: "var(--msg-down)", resend: "var(--warn)", fail: "var(--err)" },
+  demo: {
+    robots: ["35DDE85B43ECA461", "8C2F19D04B7E3A12", "1B9E64C2A05FD873", "E4710A9C3D28B556", "5A03CF7E91B4D2E0"],
+    periodMs: [5200, 6400], // pause between two handshakes of one robot
+    m2LossRate: 0.12, // message_2 lost once: the robot resends message_1 after 3 s
+    failRate: 0.04, // the host rejects message_3
+    sizes: [37, 45, 19, 9],
+  },
+};
+
+/* ------------------------------------------------------------------ DotBot glyph
+ * Ported from PyDotBot console-web BotGlyph.tsx (Inria, BSD-3-Clause), the "board" level: tyres under
+ * the board, the board in the body colour with a dark outline, the white axle dot, and the sensor mark
+ * in the LED colour on the photodiode (white rim inside a dark one). Geometry: dotbot-v3, bd1.3a, from
+ * PyDotBot dotbot/robots.py, in mm relative to the photodiode D17 at (75, 71), nose up (board frame).
+ * Added here: a soft glow around the LED when it is lit. */
+const DOTBOT_V3 = (() => {
+  const P = (x, y) => [x - 75, y - 71];
+  const outline = [
+    P(118, 60.5), P(122, 60.5), P(122, 98.5), P(103.5, 98.5), P(103.5, 147.5), P(46.5, 147.5),
+    P(46.5, 98.5), P(28, 98.5), P(28, 60.5), P(32, 60.5), P(33, 59.5), P(33, 52.5), P(117, 52.5), P(117, 59.5),
+  ];
+  const axle = P(75, 124.5);
+  const rect = (cx, cy, w, l) => [[cx - w / 2, cy - l / 2], [cx + w / 2, cy - l / 2], [cx + w / 2, cy + l / 2], [cx - w / 2, cy + l / 2]];
+  const track = 78, wheelD = 43, tyreW = 17.5;
+  const wheels = [rect(axle[0] - track / 2, axle[1], tyreW, wheelD), rect(axle[0] + track / 2, axle[1], tyreW, wheelD)];
+  return { outline, wheels, axle, spanMm: 95, view: [-56, -27, 112, 112] };
+})();
+const WHITE = "rgba(255,255,255,.95)";
+const DARK = "rgba(0,0,0,.7)";
+const SVGNS = "http://www.w3.org/2000/svg";
+
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+const pts = (poly) => poly.map((p) => p.join(",")).join(" ");
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/** One DotBot as an SVG `sizePx` across; returns { svg, set(bodyColor, ledColor, lit) }. */
+function botGlyph(sizePx, uid) {
+  const g = DOTBOT_V3;
+  const k = sizePx / g.view[2]; // px per mm
+  const footprintPx = g.spanMm * k;
+  const mm = (px) => px / k;
+  const stroke = mm(Math.max(0.6, footprintPx / 40));
+  const svg = el("svg", { viewBox: g.view.join(" "), width: sizePx, height: sizePx, role: "img" });
+  const defs = el("defs", {}, svg);
+  const grad = el("radialGradient", { id: `glow-${uid}` }, defs);
+  const s0 = el("stop", { offset: "0%", "stop-opacity": "0.85" }, grad);
+  const s1 = el("stop", { offset: "100%", "stop-opacity": "0" }, grad);
+  for (const w of g.wheels) el("polygon", { points: pts(w), fill: "var(--tyre)", stroke: "rgba(0,0,0,.45)", "stroke-width": stroke }, svg);
+  const board = el("polygon", { points: pts(g.outline), stroke: "rgba(0,0,0,.45)", "stroke-width": stroke, "stroke-linejoin": "round" }, svg);
+  el("circle", { cx: g.axle[0], cy: g.axle[1], r: mm(clamp(footprintPx * 0.03, 1.5, 3.5)), fill: WHITE, stroke: DARK, "stroke-width": stroke }, svg);
+  const r = mm(clamp(footprintPx * 0.085, 2.6, 12));
+  const glow = el("circle", { r: r * 3.4, fill: `url(#glow-${uid})` }, svg);
+  const rim = Math.max(mm(0.6), r / 3);
+  const halo = Math.max(mm(0.5), rim * 0.8);
+  el("circle", { r: r + rim / 2 + halo, fill: DARK }, svg);
+  const led = el("circle", { r, stroke: WHITE, "stroke-width": rim }, svg);
+  return {
+    svg,
+    set(bodyColor, ledColor, lit, blink) {
+      board.setAttribute("fill", bodyColor);
+      led.setAttribute("fill", ledColor);
+      s0.setAttribute("stop-color", ledColor);
+      s1.setAttribute("stop-color", ledColor);
+      glow.style.display = lit ? "" : "none";
+      led.classList.toggle("led-blink", !!blink);
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  mode: "live",
+  layout: "grid",
+  broker: "wait",
+  responder: {}, // swarm -> bool
+  robots: new Map(), // dev -> robot
+  order: [],
+  selected: null,
+  startedAt: Date.now(),
+  client: null,
+  demoTimers: [],
+  pulses: [],
+  geom: null,
+};
+
+function robot(dev) {
+  let r = S.robots.get(dev);
+  if (!r) {
+    r = { dev, hs: [], lastT: 0, pos: null, queue: Promise.resolve(), fresh: true };
+    S.robots.set(dev, r);
+    S.order.push(dev);
+    layout();
+  }
+  return r;
+}
+
+function findHs(r, s, create, t) {
+  for (let i = r.hs.length - 1; i >= Math.max(0, r.hs.length - 4); i--) if (r.hs[i].s === s) return r.hs[i];
+  if (!create) return null;
+  const hs = { s, t0: t, t1: null, status: "running", sizes: [null, null, null, null], hostDup: 0, robotResends: 0 };
+  r.hs.push(hs);
+  if (r.hs.length > APP.timing.historyMax) r.hs.shift();
+  return hs;
+}
+
+const duration = (hs) => (hs.robotMs != null ? hs.robotMs : hs.hostMs);
+const resends = (hs) => Math.max(hs.hostDup || 0, hs.robotResends || 0);
+
+function handle(ev, seed) {
+  if (!ev || typeof ev.dev !== "string" || !/^[0-9A-F]{16}$/i.test(ev.dev)) return;
+  const now = Date.now();
+  const t = typeof ev.t === "number" ? ev.t : now;
+  const r = robot(ev.dev.toUpperCase());
+  if (typeof ev.x === "number" && typeof ev.y === "number") r.pos = { x: ev.x, y: ev.y };
+  r.lastT = Math.max(r.lastT, seed ? t : now);
+  const s = ev.s;
+  const kind = ev.ev;
+  if (typeof kind !== "string" || typeof ev.s !== "string") return;
+  const startKinds = ["m1", "robot_resend"];
+  const hs = findHs(r, s, startKinds.includes(kind) || kind.startsWith("robot_") || kind === "ok" || kind === "fail" || kind === "m2", t);
+  if (!hs) return render();
+  const wasFinal = hs.status !== "running";
+  switch (kind) {
+    case "m1": hs.sizes[0] = ev.size; if (!seed) pulse(r, "up", `m1 · ${ev.size} B`); break;
+    case "m2": hs.sizes[1] = ev.size; if (!seed) pulse(r, "down", `m2 · ${ev.size} B`); break;
+    case "m3": hs.sizes[2] = ev.size; if (!seed) pulse(r, "up", `m3 · ${ev.size} B`); break;
+    case "m4": hs.sizes[3] = ev.size; if (!seed) pulse(r, "down", `m4 · ${ev.size} B`); break;
+    case "resend":
+      hs.hostDup = Math.max(hs.hostDup, (ev.n || 2) - 1);
+      if (!seed) { pulse(r, "up", `m${ev.msg} again`, "resend"); pulse(r, "down", `m${ev.msg + 1} again`, "resend"); }
+      break;
+    case "robot_resend":
+      hs.robotResends = Math.max(hs.robotResends, (ev.n || 2) - 1);
+      break;
+    case "ok":
+      Object.assign(hs, { status: "ok", t1: t, hostMs: ev.ms, hostCpu: ev.host_cpu_ms, key: ev.key });
+      if (Array.isArray(ev.sizes)) hs.sizes = ev.sizes.slice(0, 4);
+      if (typeof ev.resent_m1 === "number") hs.hostDup = Math.max(hs.hostDup, ev.resent_m1);
+      break;
+    case "robot_ok":
+      Object.assign(hs, { status: "ok", t1: hs.t1 || t, robotMs: ev.t_ms, robotCpu: ev.cpu_ms, tx: ev.tx, keyRobot: ev.key, run: ev.run });
+      if (Array.isArray(ev.sizes)) hs.sizes = ev.sizes.slice(0, 4);
+      break;
+    case "fail":
+    case "robot_fail":
+      if (hs.status !== "ok") Object.assign(hs, { status: "fail", t1: t, reason: hs.reason || ev.reason });
+      if (ev.run) hs.run = ev.run;
+      if (!seed) pulse(r, "up", "error", "fail");
+      break;
+  }
+  if (!seed && !wasFinal && hs.status !== "running") burst(r, hs.status);
+  render();
+}
+
+/* ------------------------------------------------------------------ derived */
+function robotState(r, now) {
+  const last = r.hs[r.hs.length - 1];
+  if (!last) return { state: "idle", led: "off", quiet: true };
+  const quiet = now - r.lastT > APP.timing.quietAfterMs;
+  if (quiet) return { state: last.status === "running" ? "idle" : last.status, led: "off", quiet: true };
+  const led = { running: "yellow", ok: "green", fail: "red" }[last.status];
+  return { state: last.status, led, quiet: false };
+}
+
+function stats(now) {
+  const done = [];
+  let okNow = 0;
+  for (const r of S.robots.values()) {
+    for (const hs of r.hs) if (hs.status !== "running") done.push(hs);
+    const st = robotState(r, now);
+    if (st.state === "ok" && !st.quiet) okNow++;
+  }
+  const ok = done.filter((h) => h.status === "ok");
+  const times = ok.map(duration).filter((v) => typeof v === "number").sort((a, b) => a - b);
+  const median = times.length ? (times.length % 2 ? times[(times.length - 1) / 2] : (times[times.length / 2 - 1] + times[times.length / 2]) / 2) : null;
+  return {
+    seen: S.robots.size,
+    okNow,
+    rate: done.length ? Math.round((100 * ok.length) / done.length) : null,
+    median,
+    n: done.length,
+  };
+}
+
+const fmtMs = (v) => (v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
+const shortId = (dev) => dev.slice(-4);
+function ago(t, now) {
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/* ------------------------------------------------------------------ layout
+ * Each robot gets a centre (x, y) and a glyph size in stage pixels. "grid" is the fallback; "map" places
+ * robots by their LH2 position (r.pos, metres) and is enabled once any robot reports one. */
+function gridLayout(devs, W) {
+  const L = APP.layout;
+  const n = devs.length;
+  const narrow = W < L.narrowBelow;
+  let cols;
+  if (n <= 1) cols = 1;
+  else if (narrow) cols = n === 2 ? 2 : n === 4 ? 2 : Math.min(n, Math.max(3, Math.floor((W - 2 * L.pad) / (L.minCellNarrow + L.gap))));
+  else cols = Math.min(n, Math.max(1, Math.floor((W - 2 * L.pad + L.gap) / (150 + L.gap))));
+  const maxCell = n <= 1 ? L.maxCellOne : L.maxCell;
+  const cell = Math.min(maxCell, (W - 2 * L.pad - (cols - 1) * L.gap) / cols);
+  const size = Math.round(cell * (n <= 2 ? 0.86 : 0.9));
+  const rowH = size + 50;
+  const top = L.serverY + (n <= 2 ? 120 : 96);
+  const pos = {};
+  const rows = Math.ceil(n / cols);
+  devs.forEach((dev, i) => {
+    const row = Math.floor(i / cols);
+    const inRow = row === rows - 1 ? n - row * cols : cols;
+    const col = i - row * cols;
+    const rowW = inRow * cell + (inRow - 1) * L.gap;
+    const x0 = (W - rowW) / 2;
+    pos[dev] = { x: x0 + col * (cell + L.gap) + cell / 2, y: top + row * rowH + size / 2, size };
+  });
+  const H = n ? top + rows * rowH + 6 : 300;
+  return { pos, H, server: { x: W / 2, y: L.serverY } };
+}
+
+function mapLayout(devs, W) {
+  const L = APP.layout;
+  const placed = devs.filter((d) => S.robots.get(d).pos);
+  const xs = placed.map((d) => S.robots.get(d).pos.x), ys = placed.map((d) => S.robots.get(d).pos.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const spanX = Math.max(0.5, maxX - minX), spanY = Math.max(0.5, maxY - minY);
+  const size = Math.round(clamp(W / 6, 70, 130));
+  const top = L.serverY + 70 + size / 2;
+  const innerW = W - 2 * L.pad - size;
+  const scale = innerW / spanX;
+  const innerH = Math.max(size, spanY * scale);
+  const pos = {};
+  devs.forEach((d, i) => {
+    const p = S.robots.get(d).pos;
+    // robots without a position wait in a row under the map
+    pos[d] = p
+      ? { x: L.pad + size / 2 + ((p.x - minX) / spanX) * innerW, y: top + (1 - (p.y - minY) / spanY) * innerH, size }
+      : { x: L.pad + size / 2 + i * (size * 0.8), y: top + innerH + size, size: size * 0.7 };
+  });
+  return { pos, H: top + innerH + size * 1.6, server: { x: W / 2, y: L.serverY } };
+}
+
+const $ = (id) => document.getElementById(id);
+const nodes = new Map(); // dev -> { el, glyph, size }
+
+function layout() {
+  const stage = $("stage");
+  const W = stage.clientWidth;
+  const hasPos = S.order.some((d) => S.robots.get(d).pos);
+  $("layout-map").disabled = !hasPos;
+  if (!hasPos && S.layout === "map") setLayout("grid");
+  const g = S.layout === "map" && hasPos ? mapLayout(S.order, W) : gridLayout(S.order, W);
+  S.geom = g;
+  stage.style.height = `${g.H}px`;
+  const srv = $("server");
+  srv.style.left = `${g.server.x}px`;
+  srv.style.top = `${g.server.y}px`;
+  for (const dev of S.order) {
+    const p = g.pos[dev];
+    let n = nodes.get(dev);
+    if (!n) {
+      const b = document.createElement("button");
+      b.className = "node bot new";
+      b.setAttribute("aria-label", `Robot ${dev}`);
+      b.innerHTML = '<div class="glyph"><div class="ring"></div></div><div class="lbl"></div><div class="sub"></div>';
+      b.onclick = (e) => { e.stopPropagation(); select(dev); };
+      setTimeout(() => b.classList.remove("new"), 700);
+      stage.appendChild(b);
+      n = { el: b, glyph: null, size: 0 };
+      nodes.set(dev, n);
+    }
+    if (n.size !== p.size) {
+      const glyphBox = n.el.querySelector(".glyph");
+      glyphBox.style.width = glyphBox.style.height = `${p.size}px`;
+      if (n.glyph) n.glyph.svg.remove();
+      n.glyph = botGlyph(p.size, dev);
+      glyphBox.appendChild(n.glyph.svg);
+      n.size = p.size;
+      n.el.style.width = `${p.size}px`;
+    }
+    n.el.style.transform = "none";
+    n.el.style.left = `${p.x - p.size / 2}px`;
+    n.el.style.top = `${p.y - p.size / 2}px`;
+  }
+  drawLinks();
+  render();
+}
+
+function drawLinks() {
+  const svg = $("links");
+  const g = S.geom;
+  if (!g) return;
+  svg.querySelectorAll(".link").forEach((l) => l.remove());
+  for (const dev of S.order) {
+    const p = g.pos[dev];
+    const l = el("line", { class: "link", x1: g.server.x, y1: g.server.y + 18, x2: p.x, y2: p.y, stroke: "var(--link)", "stroke-width": 1.5, "stroke-dasharray": "2 5", "stroke-linecap": "round" });
+    svg.insertBefore(l, svg.firstChild);
+  }
+}
+
+/* ------------------------------------------------------------------ pulses */
+function pulse(r, dir, label, tone) {
+  const color = tone ? APP.msg[tone] : APP.msg[dir];
+  // one robot's messages travel one after another, so m1 and m2 published 2 ms apart still read in order
+  r.queue = r.queue.then(() => new Promise((done) => {
+    S.pulses.push({ dev: r.dev, dir, label, color, t0: performance.now(), done });
+    if (dir === "up") setTimeout(() => flashServer(), APP.timing.pulseMs - 60);
+    if (S.pulses.length === 1) requestAnimationFrame(frame);
+  }));
+}
+
+function frame(now) {
+  const svg = $("links");
+  svg.querySelectorAll(".pulse").forEach((p) => p.remove());
+  const g = S.geom;
+  S.pulses = S.pulses.filter((p) => {
+    const k = (now - p.t0) / APP.timing.pulseMs;
+    if (k >= 1 || !g || !g.pos[p.dev]) { p.done(); return false; }
+    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    const a = { x: g.server.x, y: g.server.y + 18 }, b = g.pos[p.dev];
+    const from = p.dir === "up" ? b : a, to = p.dir === "up" ? a : b;
+    const x = from.x + (to.x - from.x) * e, y = from.y + (to.y - from.y) * e;
+    const grp = el("g", { class: "pulse" }, svg);
+    el("line", { x1: from.x + (to.x - from.x) * Math.max(0, e - 0.18), y1: from.y + (to.y - from.y) * Math.max(0, e - 0.18), x2: x, y2: y, stroke: p.color, "stroke-width": 3, "stroke-linecap": "round", opacity: 0.55 }, grp);
+    el("circle", { cx: x, cy: y, r: 5.5, fill: p.color, stroke: "var(--canvas)", "stroke-width": 1.5 }, grp);
+    const t = el("text", { x: x + 9, y: y - 7, class: "pulse-label", fill: p.color }, grp);
+    t.textContent = p.label;
+    return true;
+  });
+  if (S.pulses.length) requestAnimationFrame(frame);
+}
+
+function flashServer() {
+  const s = $("server");
+  s.classList.remove("flash");
+  void s.offsetWidth;
+  s.classList.add("flash");
+}
+
+function burst(r, status) {
+  const n = nodes.get(r.dev);
+  if (!n) return;
+  // wait for this robot's pulses to land, then celebrate or shake
+  r.queue = r.queue.then(() => {
+    const cls = status === "ok" ? "burst-ok" : "burst-fail";
+    n.el.classList.remove(cls);
+    void n.el.offsetWidth;
+    n.el.classList.add(cls);
+    setTimeout(() => n.el.classList.remove(cls), 950);
+  });
+}
+
+/* ------------------------------------------------------------------ render */
+function render() {
+  const now = Date.now();
+  // robots
+  for (const dev of S.order) {
+    const r = S.robots.get(dev);
+    const n = nodes.get(dev);
+    if (!n || !n.glyph) continue;
+    const st = robotState(r, now);
+    const last = r.hs[r.hs.length - 1];
+    n.el.dataset.state = st.quiet ? "quiet" : st.state;
+    n.el.dataset.quiet = st.quiet ? "1" : "0";
+    n.el.setAttribute("aria-selected", S.selected === dev ? "true" : "false");
+    n.glyph.set(APP.body[st.state] || APP.body.idle, APP.led[st.led], st.led !== "off", st.led === "yellow");
+    n.el.querySelector(".lbl").textContent = shortId(dev);
+    let sub = "";
+    if (st.quiet) sub = `<b>${APP.text.state.quiet}</b> · ${ago(r.lastT, now)}`;
+    else if (last && last.status === "running") sub = `<b class="running">${APP.text.state.running}</b>`;
+    else if (last && last.status === "ok") sub = `<b class="ok">OK</b> ${fmtMs(duration(last))}`;
+    else if (last && last.status === "fail") sub = `<b class="fail">FAIL</b>`;
+    n.el.querySelector(".sub").innerHTML = sub;
+  }
+  $("empty").textContent = S.robots.size ? "" : APP.text.empty[S.mode];
+
+  // stats
+  const st = stats(now);
+  const tiles = [
+    [st.seen, ""],
+    [st.okNow, st.seen ? `/${st.seen}` : ""],
+    [st.rate == null ? "–" : st.rate, st.rate == null ? "" : "%"],
+    [st.median == null ? "–" : (st.median / 1000).toFixed(2), st.median == null ? "" : "s"],
+  ];
+  $("stats").innerHTML = tiles.map(([v, u], i) => `<div class="stat"><div class="v">${v}<small>${u}</small></div><div class="k">${APP.text.stats[i]}${i === 2 && st.n ? ` · ${st.n}` : ""}</div></div>`).join("");
+
+  // pills and server
+  const live = S.mode === "live";
+  const respOn = live ? Object.values(S.responder) : [true];
+  const resp = !live ? "demo" : respOn.length === 0 ? "wait" : respOn.some(Boolean) ? "on" : "off";
+  setPill("pill-broker", live ? S.broker : "on", APP.text.broker[live ? S.broker : "on"]);
+  setPill("pill-responder", resp === "demo" ? "1" : resp, APP.text.responder[resp]);
+  const srvOn = resp === "on" || resp === "demo";
+  $("server").dataset.on = srvOn ? "1" : "0";
+  $("srv-led1").setAttribute("fill", srvOn ? "var(--ok)" : resp === "off" ? "var(--err)" : "var(--idle)");
+  $("srv-led2").setAttribute("fill", live && S.broker === "on" ? "var(--ok)" : live ? "var(--idle)" : "var(--ok)");
+  $("srv-sub").textContent = APP.text.serverSub[S.mode];
+
+  // hint: live, nothing seen after a while
+  const showHint = live && !S.robots.size && now - S.startedAt > APP.timing.hintAfterMs;
+  $("hint").classList.toggle("show", showHint);
+  if (showHint) $("hint-text").textContent = resp === "off" ? `${APP.text.hintNoData} ${APP.text.hintOffline}` : APP.text.hintNoData;
+
+  renderFeed(now);
+  if (S.selected) renderSheet(now);
+}
+
+function setPill(id, on, text) {
+  const p = $(id);
+  p.dataset.on = on === "on" ? "1" : on === "off" ? "0" : on === "1" ? "1" : "wait";
+  p.querySelector("span").textContent = text;
+}
+
+function renderFeed(now) {
+  const items = [];
+  for (const r of S.robots.values()) for (const hs of r.hs) if (hs.status !== "running") items.push([r, hs]);
+  items.sort((a, b) => b[1].t1 - a[1].t1);
+  const feed = $("feed");
+  if (!items.length) { feed.innerHTML = `<li class="none">${APP.text.feedNone}</li>`; return; }
+  feed.innerHTML = items.slice(0, APP.timing.feedMax).map(([r, hs]) => {
+    const ok = hs.status === "ok";
+    const bits = ok
+      ? [`OK ${fmtMs(duration(hs))}`, hs.robotCpu != null ? `robot cpu ${hs.robotCpu} ms` : null, resends(hs) ? `resent ×${resends(hs)}` : null, hs.key || hs.keyRobot ? `key ${hs.key || hs.keyRobot}` : null]
+      : [`FAIL ${hs.reason || ""}`];
+    return `<li data-dev="${r.dev}"><span class="dot" style="background:${ok ? "var(--ok)" : "var(--err)"}"></span><span class="who">${shortId(r.dev)}</span><span class="what">${esc(bits.filter(Boolean).join(" · "))}</span><span class="when">${ago(hs.t1, now)}</span></li>`;
+  }).join("");
+}
+
+/* ------------------------------------------------------------------ details */
+function select(dev) {
+  S.selected = dev;
+  $("sheet").classList.add("open");
+  $("sheet-bg").classList.add("open");
+  render();
+}
+function closeSheet() {
+  S.selected = null;
+  $("sheet").classList.remove("open");
+  $("sheet-bg").classList.remove("open");
+  render();
+}
+
+function renderSheet(now) {
+  const r = S.robots.get(S.selected);
+  if (!r) return;
+  const st = robotState(r, now);
+  const done = r.hs.filter((h) => h.status !== "running");
+  const last = done[done.length - 1];
+  const okN = done.filter((h) => h.status === "ok").length;
+  const keyTag = last && last.key && last.keyRobot ? (last.key === last.keyRobot ? '<span class="tag ok">robot and host match</span>' : '<span class="tag fail">mismatch</span>') : "";
+  const fact = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
+  const maxT = Math.max(1, ...done.map((h) => duration(h) || 0));
+  const bars = done.slice(-20).map((h) => `<div title="${h.status} ${fmtMs(duration(h))}" style="height:${h.status === "ok" ? Math.max(8, (100 * (duration(h) || 0)) / maxT) : 100}%;background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></div>`).join("");
+  const list = done.slice(-8).reverse().map((h) => `<li><span class="dot" style="background:${h.status === "ok" ? "var(--ok)" : "var(--err)"}"></span>s=${h.s} ${h.status === "ok" ? `OK ${fmtMs(duration(h))}${h.key || h.keyRobot ? ` · ${h.key || h.keyRobot}` : ""}` : `FAIL ${esc(h.reason || "")}`}<span class="r">${ago(h.t1, now)}</span></li>`).join("");
+  $("sheet-body").innerHTML = `
+    <div class="head">
+      <div class="title"><b>${r.dev}</b><span>${st.quiet ? APP.text.state.quiet : APP.text.state[st.state]} · LED ${st.led} · ${r.pos ? `at ${r.pos.x.toFixed(2)}, ${r.pos.y.toFixed(2)} m` : "no position"}</span></div>
+      <button class="close" id="sheet-close" aria-label="Close">×</button>
+    </div>
+    <dl class="facts">
+      ${fact("Last handshake", last ? `${last.status === "ok" ? "OK" : "FAIL"} · ${ago(last.t1, now)}${last.run ? ` · run ${last.run}` : ""}` : "–")}
+      ${last && last.status === "fail" ? fact("Reason", esc(last.reason || "–")) : ""}
+      ${fact("Time on robot", last ? fmtMs(last.robotMs) : "–")}
+      ${fact("m1 → m3 on host", last ? fmtMs(last.hostMs) : "–")}
+      ${fact("Robot cpu", last && last.robotCpu != null ? `${last.robotCpu} ms` : "–")}
+      ${fact("Host cpu", last && last.hostCpu != null ? `${last.hostCpu} ms` : "–")}
+      ${fact("Key fingerprint", last && (last.key || last.keyRobot) ? `${last.key || last.keyRobot}${keyTag}` : "–")}
+      ${fact("Messages", last && last.sizes.some((v) => v) ? `${last.sizes.map((v) => v ?? "?").join(" · ")} B <span class="muted">(m1 to m4)</span>` : "–")}
+      ${fact("Resends", last ? `${resends(last)}${last.tx ? ` (robot tx ${last.tx})` : ""}` : "–")}
+      ${fact("History", `${okN} OK of ${done.length}`)}
+    </dl>
+    <div class="hist">${bars}</div>
+    <ul class="hist-list">${list}</ul>`;
+  $("sheet-close").onclick = closeSheet;
+}
+
+/* ------------------------------------------------------------------ MQTT */
+async function connectBroker() {
+  const q = new URLSearchParams(location.search);
+  let viewer;
+  try {
+    const res = await fetch(q.get("viewer") || APP.broker.viewer, { cache: "no-store" });
+    viewer = await res.json();
+  } catch (e) {
+    S.broker = "off";
+    render();
+    setTimeout(connectBroker, 10000);
+    return;
+  }
+  const url = q.get("broker") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${viewer.path || "/mqtt"}`;
+  const c = mqtt.connect(url, {
+    username: viewer.username,
+    password: viewer.password,
+    clientId: `lake-view-${Math.random().toString(16).slice(2, 10)}`,
+    reconnectPeriod: APP.broker.reconnectMs,
+    connectTimeout: 8000,
+    clean: true,
+  });
+  S.client = c;
+  c.on("connect", () => {
+    S.broker = "on";
+    if (S.mode === "live") c.subscribe(APP.broker.topics);
+    else c.subscribe("dotbot-lake/+/responder");
+    render();
+  });
+  c.on("close", () => { S.broker = "off"; render(); });
+  c.on("offline", () => { S.broker = "off"; render(); });
+  c.on("message", (topic, payload) => {
+    let msg;
+    try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
+    const [, swarm, kind] = topic.split("/");
+    if (kind === "responder") { S.responder[swarm] = !!msg.online; render(); return; }
+    if (S.mode !== "live") return;
+    handle(msg, kind === "last");
+  });
+}
+
+/* ------------------------------------------------------------------ demo: 5 simulated robots */
+function demoAt(ms, fn) { S.demoTimers.push(setTimeout(fn, ms)); }
+
+function demoRobot(dev, delay) {
+  const D = APP.demo;
+  let session = Math.floor(Math.random() * 200);
+  let run = 1;
+  const emit = (e) => handle({ v: 1, t: Date.now(), dev, ...e });
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const one = () => {
+    const s = (session++ & 0xff).toString(16).toUpperCase().padStart(2, "0");
+    const hostCpu1 = +rnd(1.8, 2.6).toFixed(2), hostCpu2 = +rnd(0.6, 1.2).toFixed(2);
+    const lost = Math.random() < D.m2LossRate;
+    const fail = !lost && Math.random() < D.failRate;
+    const robotCpu = Math.round(rnd(398, 408));
+    const key = Array.from({ length: 4 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
+    let t = 0;
+    demoAt(t, () => emit({ s, ev: "m1", size: D.sizes[0] }));
+    demoAt((t += 4), () => emit({ s, ev: "m2", size: D.sizes[1], cpu_ms: hostCpu1 }));
+    if (lost) {
+      demoAt((t += 3000), () => emit({ s, run, ev: "robot_resend", msg: 1, n: 2, of: 4 }));
+      demoAt((t += 260), () => emit({ s, ev: "resend", msg: 1, n: 2, size: D.sizes[0] }));
+    }
+    const m3 = (t += Math.round(rnd(860, 940)));
+    demoAt(m3, () => emit({ s, ev: "m3", size: D.sizes[2] }));
+    const hostMs = m3 - (lost ? 3264 : 0);
+    if (fail) {
+      demoAt((t += 2), () => emit({ s, ev: "fail", reason: "message_3 rejected", at: 3 }));
+      demoAt((t += 520), () => emit({ s, run, ev: "robot_fail", reason: "host error 3" }));
+    } else {
+      demoAt((t += 2), () => emit({ s, ev: "m4", size: D.sizes[3] }));
+      demoAt((t += 1), () => emit({ s, ev: "ok", sizes: D.sizes, ms: m3, host_cpu_ms: +(hostCpu1 + hostCpu2).toFixed(2), resent_m1: lost ? 1 : 0, key }));
+      const robotT = Math.round(m3 + rnd(480, 600));
+      demoAt((t += Math.round(rnd(500, 600))), () => emit({ s, run, ev: "robot_ok", sizes: D.sizes, tx: lost ? "2/1" : "1/1", t_ms: robotT, cpu_ms: robotCpu, key }));
+    }
+    run++;
+    demoAt(t + rnd(D.periodMs[0], D.periodMs[1]), one);
+  };
+  demoAt(delay, one);
+}
+
+function startDemo() {
+  APP.demo.robots.forEach((dev, i) => demoRobot(dev, 400 + i * 1100 + Math.random() * 500));
+}
+function stopDemo() {
+  S.demoTimers.forEach(clearTimeout);
+  S.demoTimers = [];
+}
+
+function resetSwarm() {
+  S.robots.clear();
+  S.order = [];
+  S.pulses.forEach((p) => p.done());
+  S.pulses = [];
+  for (const n of nodes.values()) n.el.remove();
+  nodes.clear();
+  if (S.selected) closeSheet();
+  S.startedAt = Date.now();
+  layout();
+}
+
+function setMode(mode) {
+  if (mode === S.mode) return;
+  S.mode = mode;
+  document.body.dataset.mode = mode;
+  $("mode-live").setAttribute("aria-pressed", mode === "live");
+  $("mode-demo").setAttribute("aria-pressed", mode === "demo");
+  stopDemo();
+  resetSwarm();
+  const c = S.client;
+  if (mode === "demo") {
+    if (c && c.connected) c.unsubscribe(["dotbot-lake/+/events", "dotbot-lake/+/last"]);
+    startDemo();
+  } else if (c && c.connected) {
+    c.unsubscribe(APP.broker.topics, () => c.subscribe(APP.broker.topics)); // resubscribe: retained "last" again
+  }
+  const u = new URL(location.href);
+  if (mode === "demo") u.searchParams.set("demo", "1"); else u.searchParams.delete("demo");
+  history.replaceState(null, "", u);
+}
+
+function setLayout(l) {
+  S.layout = l;
+  $("layout-grid").setAttribute("aria-pressed", l === "grid");
+  $("layout-map").setAttribute("aria-pressed", l === "map");
+  if (S.geom) layout();
+}
+
+/* ------------------------------------------------------------------ boot */
+function boot() {
+  const T = APP.text;
+  $("title").innerHTML = T.title;
+  $("subtitle").textContent = T.subtitle;
+  $("srv-name").textContent = T.server;
+  $("demo-banner").innerHTML = T.demoBanner;
+  $("hint-demo").textContent = T.hintButton;
+  $("feed-title").textContent = T.feedTitle;
+  $("footer").innerHTML = T.footer;
+  $("legend").innerHTML = T.legend.map(([c, txt]) => `<span><i style="background:${APP.led[c]}"></i>${txt}</span>`).join("");
+  $("mode-live").onclick = () => setMode("live");
+  $("mode-demo").onclick = () => setMode("demo");
+  $("hint-demo").onclick = () => setMode("demo");
+  $("layout-grid").onclick = () => setLayout("grid");
+  $("layout-map").onclick = () => setLayout("map");
+  $("sheet-bg").onclick = closeSheet;
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.selected) closeSheet(); });
+  $("feed").onclick = (e) => { const li = e.target.closest("li[data-dev]"); if (li) select(li.dataset.dev); };
+  let rt;
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(layout, 80); });
+  layout();
+  setInterval(render, 1000);
+  if (typeof mqtt !== "undefined") connectBroker(); else { S.broker = "off"; render(); }
+  if (new URLSearchParams(location.search).has("demo")) setMode("demo");
+}
+boot();
