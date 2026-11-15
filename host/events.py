@@ -22,6 +22,9 @@ Event fields (`ev` says which ones are present):
     key                  first 4 bytes of SHA-256(OSCORE master secret || salt)
     reason, at           why a handshake failed, at which message
     x, y                 optional robot position (LH2, metres), for the map layout later
+    kid, pk, bind        ok / fail at message_3: the robot's identity (host/identity.py):
+                         kid (16 hex digits), pk (4-byte public key fingerprint),
+                         bind = ok (kid == address) | mismatch | off | legacy
 
 `clean()` keeps only these keys, so nothing else (and never PRK_out, the OSCORE
 master secret or the salt) can leave the host.
@@ -41,6 +44,7 @@ TOPIC_ROOT = "dotbot-lake"
 ALLOWED = {
     "v", "t", "dev", "s", "ev", "size", "sizes", "msg", "n", "of", "ms", "host_cpu_ms",
     "cpu_ms", "t_ms", "tx", "run", "resent_m1", "key", "reason", "at", "x", "y",
+    "kid", "pk", "bind",
 }
 FINAL = {"ok", "fail", "robot_ok", "robot_fail"}
 
@@ -52,6 +56,8 @@ def clean(event: dict) -> dict:
     out = {k: v for k, v in event.items() if k in ALLOWED}
     if "key" in out and not _HEX.match(str(out["key"])):
         del out["key"]
+    if "pk" in out and not _HEX.match(str(out["pk"])):
+        del out["pk"]
     if "reason" in out:
         out["reason"] = str(out["reason"])[:80]
     return out

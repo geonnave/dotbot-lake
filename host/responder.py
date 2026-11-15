@@ -13,6 +13,8 @@ robot that sent it.
     python host/responder.py -d 35DDE85B43ECA461   # one robot
     python host/responder.py --publish             # also publish live events
                                                    # for the web view (events.py)
+    python host/responder.py --legacy-cred         # also accept robots still on
+                                                   # the shared test CRED_I
 
 It does not touch the robot's state: start the app with `dotbot swarm start`
 (or flash with -s) and watch `dotbot swarm monitor` in another terminal for
@@ -164,12 +166,17 @@ def open_mari(cfg: dict, username, password, on_frame, on_log=None):
     return mari, send
 
 
+def identity_text(ident: dict) -> str:
+    """ kid=... pk=... bind=..., as far as known."""
+    return "".join(f" {k}={ident[k]}" for k in ("kid", "pk", "bind") if k in ident)
+
+
 def print_result(r: Result, secrets: bool = False):
     s = r.sizes
     print(
         f"{r.src:016X} s={r.session:02X}: OK m1={s[0]} m2={s[1]} m3={s[2]} m4={s[3]} "
         f"m1->m3 {r.m1_to_m3_ms:.0f} ms (host cpu {r.host_cpu_ms:.1f} ms, "
-        f"resent m1 x{r.dup_m1}) key={r.key_id}"
+        f"resent m1 x{r.dup_m1}) key={r.key_id}{identity_text(r.identity)}"
     )
     if secrets:
         print(f"    OSCORE master secret {r.secret.hex()}  salt {r.salt.hex()}")
@@ -189,6 +196,16 @@ def main():
         "--publish",
         action="store_true",
         help="publish live events (no secrets) to dotbot-lake/<swarm_id>/... on the broker",
+    )
+    parser.add_argument(
+        "--legacy-cred",
+        action="store_true",
+        help="also accept the shared test CRED_I (pre-identity lakers-initiator), not address-bound",
+    )
+    parser.add_argument(
+        "--no-bind",
+        action="store_true",
+        help="accept a device identity whose kid differs from the radio source address (debug)",
     )
     args = parser.parse_args()
 
@@ -217,6 +234,8 @@ def main():
         log=lambda m: print(m, flush=True),
         on_result=lambda r: print_result(r, secrets=args.verbose),
         on_event=publisher.publish if publisher else None,
+        legacy_cred=args.legacy_cred,
+        bind=not args.no_bind,
     )
     send = None
 

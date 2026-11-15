@@ -11,7 +11,8 @@ wrong.
 dotbot-lake/
 ├── lakers-selftest/     sandbox app: EDHOC initiator + responder loopback in one image
 ├── lakers-initiator/    sandbox app: EDHOC initiator, host responder over mari (phase 2)
-├── host/                responder.py (lakers-python responder), edhoc_frame.py, events.py, test_offline.py
+├── device-identity/     no_std: per-device P-256 key + CCS from the device id (demo grade)
+├── host/                responder.py (lakers-python responder), edhoc_frame.py, identity.py, events.py, test_offline.py
 ├── server/              the responder as a deploy-server backend: start, requirements.txt, links to host/
 ├── web/                 live page (site/: index.html, app.js, style.css; build.py)
 ├── swarmit-nsc/         extern "C" bindings + vendored NSC import library (cmse_veneers.o)
@@ -24,6 +25,9 @@ dotbot-lake/
 
 ## Toolchain
 
+- `device-identity` is a plain no_std library, so its tests run on the host:
+  `cargo test -p device-identity --target $(rustc -vV | sed -n 's/host: //p')`
+  (the default target in `.cargo/config.toml` is the thumb one).
 - `rust-toolchain.toml` pins stable **1.96.1**, the same release lakers pins, with
   target `thumbv8m.main-none-eabihf` and `llvm-tools`. No nightly is needed.
 - `rust-objcopy` comes from `cargo install cargo-binutils`; `arm-none-eabi-objcopy`
@@ -141,10 +145,14 @@ Refs are to the swarmit 0.12.0 tree and the installed Python packages.
   message_4 per (robot, session) so a retransmission gets the same reply.
 - Both sides report `key=` = the first 4 bytes of SHA-256(OSCORE master secret ||
   salt), so the robot log and the host output can be compared.
-- Credentials: the same RFC 9529-style CCS pair as `lakers-selftest`, by reference.
+- Credentials: CRED_R is the RFC 9529-style test credential, as in `lakers-selftest`;
+  CRED_I is the robot's own, derived from its device id (next section). Both by
+  reference.
 - `host/test_offline.py` runs the host logic against a lakers-python Initiator, no
   radio. It does not exercise the Rust initiator; that interop (lakers `cac9ef7` vs
-  lakers-python 0.6.2) was checked once with a throwaway native harness.
+  lakers-python 0.6.2) was checked once with a throwaway native harness,
+  again for the per-device identity (Rust initiator with `device-identity` vs
+  `ResponderSessions`, three device ids, plus a kid / address mismatch rejected).
 
 Checks after a build:
 
@@ -166,8 +174,12 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   swarm_id in lower case. `events.clean()` keeps a closed list of keys; never add the PRK_out, the OSCORE
   master secret or the salt, and keep `key` at 4 bytes. `x`, `y` (LH2 metres) are allowed for the map.
 - Secrets are printed only with `-v`.
-- Credentials for a robot come from `responder_credentials(src)` in `edhoc_frame.py`, the one place to
-  change for per-robot identities.
+- Credentials for a robot come from `responder_credentials(src, id_cred_i)` in `edhoc_frame.py`, which
+  resolves the per-device identity (`host/identity.py`, next section). The `ok` event, and a `fail` at
+  message_3, carry the identity: `kid`, `pk` (4-byte public key fingerprint) and `bind` (`ok` = kid equals
+  the radio address, `mismatch`, `off` with `--no-bind`, `legacy` for the shared test credential).
+- Backend flags go in `RESPONDER_ARGS` in `worker.env` on the server (for example `--legacy-cred` while
+  robots still run a pre-identity image), then `sudo systemctl restart app-worker@dotbot-lake`.
 - `responder.py` runs without pydotbot when `--conn`, `--swarm-id` and `DOTBOT_MQTT_USER` /
   `DOTBOT_MQTT_PASS` are given (the server has no pydotbot: it pulls pygame, which has no aarch64 wheel
   for the server's Python 3.14). `server/requirements.txt` pins what it needs instead.
@@ -183,6 +195,49 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   robots) and `mapLayout` (by `x`, `y`; the Map button is enabled once a robot reports a position).
 - Test the page: `python3 web/build.py --out /tmp/site`, serve it, open `?demo=1` (no broker needed), at
   360 and 390 px and desktop.
+
+## Per-device identity
+
+Each robot has its own EDHOC identity, derived from its 64-bit device id, so the
+host can tell robots apart cryptographically and bind each identity to the radio
+address it comes from.
+
+- **Demo grade.** Every private key is derived from `DEMO_MASTER`, a constant in
+  this repository: anyone with the source can compute any robot's private key.
+  It gives distinct, stable identities with no provisioning step; it is not key
+  management.
+- **Derivation** (`device-identity/src/lib.rs`, mirrored by `host/identity.py`):
+  `kid` = device id as 8 bytes big-endian; `sk` = HKDF-SHA256(salt =
+  `"dotbot-lake demo v1"`, IKM = `DEMO_MASTER`, info = `kid`, L = 32), retried with
+  info = `kid || counter` (1, 2, ...) if the result is 0 or not below the P-256
+  order; `pk` = `sk * G`. CRED_I is a CCS shaped like the RFC 9529-style test
+  CRED_I (107 bytes), subject = the device id in 16 uppercase hex digits, kid = the
+  8-byte device id.
+- **kid by reference.** lakers `cac9ef7` keeps kids up to 16 bytes (`BufferKid`)
+  and parses ID_CRED bstr kids up to 23 bytes; lakers-python 0.6.2 compares the
+  full `{4: kid}` map. message_3 grows from 19 to 28 bytes (8 more kid bytes, and
+  the ciphertext now needs a 2-byte bstr header); well within the 234-byte mari
+  payload.
+- **Robot.** `lakers-initiator` derives the identity at boot, after seeding its
+  DRBG, with `keep_alive` around the scalar multiplication (on the order of 100 ms;
+  WDT0 is 1 s). After joining it logs
+  `identity: kid=<device id> pk=<first 4 bytes of x> derived in <ms>ms`.
+- **Host.** `host/identity.py` recomputes CRED_I from the kid in ID_CRED_I and
+  rejects message_3 (error frame, code 3) when the kid differs from the mari
+  source address of the frame (`header.source`). The kid and the address are
+  compared as the same 64-bit integer: the robot reads it from the
+  `swarmit_read_device_id` veneer (app-core FICR), the host gets it from the mari
+  header, which the network core fills with its own FICR device id. That the two
+  FICRs hold the same value is not verified yet; the robot's `identity:` log line
+  and the monitor's node address show it on the first run. `--no-bind` skips the
+  check (debug).
+- **Legacy.** The shared test CRED_I (kid `0x2B`) is accepted only with
+  `host/responder.py --legacy-cred`, so a robot still running the main-branch
+  `lakers-initiator` (before the identity) can be answered. It is not bound to an address.
+- **Cross-check.** `device-identity` has known-answer tests (public key x for three
+  device ids, the full CCS of one); `host/test_offline.py` asserts the same values
+  from `host/identity.py`. Run the Rust side on the host:
+  `cargo test -p device-identity --target <host triple>`.
 
 ## Flash and monitor
 
@@ -216,7 +271,7 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 ## Next steps
 
 - Phase 2 works on hardware (15 Nov 2026, robot 35DDE85B43ECA461, responder on the deploy server).
-- Robot positions on the live page; per-robot identities (branch `device-id`).
+- Robot positions on the live page.
 
 ## Rules
 

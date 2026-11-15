@@ -30,6 +30,8 @@ from typing import Callable
 
 import lakers
 
+import identity
+
 MAGIC = 0xED
 HEADER_LEN = 3
 KIND_M1, KIND_M2, KIND_M3, KIND_M4 = 1, 2, 3, 4
@@ -44,8 +46,10 @@ ERR_ROBOT = {2: "robot rejected message_2", 4: "robot rejected message_4"}
 # Max mari payload: a 255-byte radio frame minus the 21-byte mari header.
 MAX_FRAME = 234
 
-# RFC 9528 / RFC 9529-style test credentials, the same as the robot's
-# (lakers-selftest and lakers-initiator). Keys are identified by reference (kid).
+# RFC 9528 / RFC 9529-style test credentials (lakers-selftest). Keys are
+# identified by reference (kid). lakers-initiator uses CRED_R and its own
+# per-device CRED_I (host/identity.py); the shared CRED_I below is accepted only
+# with ResponderSessions(legacy_cred=True), i.e. responder.py --legacy-cred.
 CRED_I = bytes.fromhex(
     "A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001"
     "215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258"
@@ -60,11 +64,25 @@ CRED_R = bytes.fromhex(
 R = bytes.fromhex("72cc4761dbd4c78f758931aa589d348d1ef874a7e303ede2f140dcf3e6aa4aac")
 
 
-def responder_credentials(src: int) -> tuple[bytes, bytes, bytes]:
-    """(R, CRED_R, CRED_I): the host's key and credential, and the credential it
-    expects from robot `src`. One shared test pair for every robot for now;
-    per-robot identities plug in here (and only here)."""
-    return R, CRED_R, CRED_I
+def responder_credentials(
+    src: int,
+    id_cred_i: bytes | None = None,
+    *,
+    legacy_cred: bool = False,
+    bind: bool = True,
+) -> tuple[bytes, bytes, bytes | None]:
+    """(R, CRED_R, CRED_I): the host's key and credential, and the credential
+    robot `src` authenticates with. CRED_I is resolved from the ID_CRED_I of its
+    message_3 (host/identity.py): the per-device CCS of the kid, which must equal
+    `src` unless `bind` is False, or with `legacy_cred` also the shared test
+    CRED_I. None while `id_cred_i` is not known yet (message_1). Raises
+    identity.IdentityError for an unacceptable ID_CRED_I."""
+    cred_i = None
+    if id_cred_i is not None:
+        cred_i = identity.resolve_cred_i(
+            src, id_cred_i, legacy_cred=CRED_I if legacy_cred else None, bind=bind
+        )
+    return R, CRED_R, cred_i
 
 
 def encode(kind: int, session: int, payload: bytes = b"") -> bytes:
@@ -100,6 +118,8 @@ class Result:
     prk_out: bytes
     secret: bytes
     salt: bytes
+    # identity.describe(): kid, pk (key fingerprint), bind (ok, off, legacy).
+    identity: dict = field(default_factory=dict)
 
     @property
     def key_id(self) -> str:
@@ -126,9 +146,13 @@ class ResponderSessions:
     log: Callable[[str], None] = print
     on_result: Callable[[Result], None] | None = None
     on_event: Callable[[dict], None] | None = None
-    credentials: Callable[[int], tuple[bytes, bytes, bytes]] = responder_credentials
+    credentials: Callable[..., tuple[bytes, bytes, bytes | None]] = responder_credentials
     clock: Callable[[], float] = time.monotonic
     sessions: dict[tuple[int, int], _Session] = field(default_factory=dict)
+    # Identity (host/identity.py): also accept the shared test CRED_I, and
+    # require the kid to equal the radio source address.
+    legacy_cred: bool = False
+    bind: bool = True
 
     def _event(self, src: int, session: int, ev: str, **fields) -> None:
         if self.on_event is not None:
@@ -199,17 +223,20 @@ class ResponderSessions:
         t_m3 = self.clock()
         self._event(src, session, "m3", size=len(m3))
         c0 = time.perf_counter()
+        ident: dict = {}
         try:
             id_cred_i, _ead_3 = sess.responder.parse_message_3(m3)
-            _r, _cred_r, cred_i = self.credentials(src)
-            valid_cred_i = lakers.credential_check_or_fetch(id_cred_i, cred_i)
+            ident = identity.describe(src, id_cred_i, bind=self.bind)
+            _r, _cred_r, valid_cred_i = self.credentials(
+                src, bytes(id_cred_i), legacy_cred=self.legacy_cred, bind=self.bind
+            )
             prk_out = sess.responder.verify_message_3(valid_cred_i)
             m4 = sess.responder.prepare_message_4()
             secret = sess.responder.edhoc_exporter(0, [], 16)
             salt = sess.responder.edhoc_exporter(1, [], 8)
         except Exception as exc:
             self.log(f"{tag}: message_3 rejected: {exc}")
-            self._event(src, session, "fail", reason="message_3 rejected", at=3)
+            self._event(src, session, "fail", reason="message_3 rejected", at=3, **ident)
             del self.sessions[(src, session)]
             return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_3]))
         sess.cpu += time.perf_counter() - c0
@@ -226,6 +253,7 @@ class ResponderSessions:
             prk_out=bytes(prk_out),
             secret=bytes(secret),
             salt=bytes(salt),
+            identity=ident,
         )
         if self.on_result is not None:
             self.on_result(result)
@@ -239,5 +267,6 @@ class ResponderSessions:
             host_cpu_ms=round(result.host_cpu_ms, 2),
             resent_m1=result.dup_m1,
             key=result.key_id,
+            **ident,
         )
         return encode(KIND_M4, session, m4)

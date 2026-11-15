@@ -5,3 +5,4 @@ swarmit==0.12.0
 marilib-pkg==0.11.0
 pydotbot-utils==0.3.0
 paho-mqtt==2.2.0
+cryptography==50.0.2

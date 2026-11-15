@@ -26,7 +26,8 @@ swarmit 0.12.0.
 |---|---|
 | `lakers-selftest/` | The sandbox app: initiator + responder loopback. |
 | `lakers-initiator/` | The sandbox app: EDHOC initiator, talking to a host responder over mari. |
-| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `events.py` (live events for the web page), `test_offline.py`. |
+| `device-identity/` | Per-device EDHOC identity (P-256 key + CCS credential) derived from the robot's device id. Demo grade. |
+| `host/` | `responder.py` (the host responder), `edhoc_frame.py` (framing + responder logic), `identity.py` (the host side of the per-device identity), `events.py` (live events for the web page), `test_offline.py`. |
 | `server/` | The responder as a backend on the deploy server: `start`, `requirements.txt`, and links to the `host/` files. |
 | `web/` | The live page, https://dotbot-lake.fedrecheski.com: `site/` (plain HTML, CSS, JS) and `build.py`. |
 | `swarmit-nsc/` | Rust bindings to the swarmit non-secure-callable (NSC) veneers, plus the vendored import library `cmse_veneers.o` (swarmit 0.12.0). |
@@ -92,6 +93,7 @@ green on success and red on failure; it runs a new handshake every ~5 s.
 
 ```sh
 python host/test_offline.py                         # host logic vs a local lakers-python initiator
+cargo test -p device-identity --target x86_64-unknown-linux-gnu   # or your host triple
 dotbot swarm stop                                   # if another app is running
 dotbot swarm flash lakers-initiator.bin -y -s
 python host/responder.py -d <robot address>         # terminal 1 (no -d: any robot)
@@ -103,12 +105,32 @@ from the same config files (`--conn` and `--swarm-id` override them). Expected o
 robot side (monitor) and host side:
 
 ```
-hs 1 s=A7: OK m1=37 m2=45 m3=19 m4=9 tx=1/1 t=<ms>ms cpu=<ms>ms key=8be685e2
-35DDE85B43ECA461 s=A7: OK m1=37 m2=45 m3=19 m4=9 m1->m3 <ms> ms (host cpu <ms> ms, resent m1 x0) key=8be685e2
+hs 1 s=A7: OK m1=37 m2=45 m3=28 m4=9 tx=1/1 t=<ms>ms cpu=<ms>ms key=8be685e2
+35DDE85B43ECA461 s=A7: OK m1=37 m2=45 m3=28 m4=9 m1->m3 <ms> ms (host cpu <ms> ms, resent m1 x0) key=8be685e2 kid=35DDE85B43ECA461 pk=54f06044 bind=ok
 ```
 
 `key` is the first 4 bytes of SHA-256 of the OSCORE master secret and salt both
 sides derived: the two must match.
+
+### Per-device identity
+
+Each robot authenticates with its own key, derived from its hardware device id:
+`kid` = the 8-byte device id, private key = HKDF-SHA256 of a master secret with the
+kid as info, credential = a CCS holding the public key. The host recomputes the
+credential from the kid it receives and rejects the handshake when the kid is not
+the radio address the message came from. The master secret is a constant in this
+repository, so this is a demo of per-device identities, not a secure provisioning
+scheme. Details in `AGENTS.md`.
+
+With it, message_3 is 28 bytes (19 with the shared test credential), and the robot
+logs one line at boot:
+
+```
+identity: kid=35DDE85B43ECA461 pk=54f06044 derived in <ms>ms
+```
+
+`host/responder.py --legacy-cred` also accepts the old shared test credential, for a
+robot still running a build without per-device identity.
 
 ## Live page and server backend
 
@@ -142,7 +164,6 @@ ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterward
 ## Next steps
 
 1. Robot positions (LH2) on the page's map layout.
-2. Per-robot identities.
 
 ## Credits
 

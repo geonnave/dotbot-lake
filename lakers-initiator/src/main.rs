@@ -14,8 +14,11 @@
 //! completed handshake. The result goes out over `swarmit_log_data`, and the
 //! RGB LED shows it: yellow while running, green on success, red on failure.
 //!
-//! Credentials: the RFC 9529-style CCS pair from lakers-selftest, keys by
-//! reference (kid). The host holds the same CRED_I and CRED_R.
+//! Credentials: CRED_I is this robot's own identity, derived at boot from its
+//! device id (`device-identity`, demo grade: the master secret is public), with
+//! kid = the 8-byte device id, sent by reference. The host recomputes it from
+//! the kid and checks that the kid equals the radio source address. CRED_R is
+//! the RFC 9529-style test credential, as in lakers-selftest.
 
 #![no_std]
 #![no_main]
@@ -39,9 +42,7 @@ use lakers_crypto_rustcrypto::Crypto;
 use hw::led::{self, Color};
 use hw::timer0;
 
-// RFC 9528 test credentials, same as lakers-selftest (keys by reference / KID).
-const CRED_I: &[u8] = &hex!("A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258206E5DE611388A4B8A8211334AC7D37ECB52A387D257E6DB3C2A93DF21FF3AFFC8");
-const I: &[u8] = &hex!("fb13adeb6518cee5f88417660841142e830a81fe334380a953406a1305e8706b");
+// The host's credential: the RFC 9528 test CRED_R (by reference / KID).
 const CRED_R: &[u8] = &hex!("A2026008A101A5010202410A2001215820BBC34960526EA4D32E940CAD2A234148DDC21791A12AFBCBAC93622046DD44F02258204519E257236B2A0CE2023F0931F1F386CA7AFDA64FCDE0108C224C51EABF6072");
 
 /// How long to wait for each reply before resending, and how many sends.
@@ -118,6 +119,9 @@ struct Stats {
 
 struct App {
     master: ChaCha20Rng,
+    /// This robot's CRED_I (CCS) and private key, derived at boot.
+    cred_i: [u8; device_identity::CCS_LEN],
+    i: [u8; 32],
     last_keep_alive: u32,
     last_uplink: u32,
 }
@@ -228,7 +232,7 @@ impl App {
     }
 
     fn handshake(&mut self, run: u32, session: u8) -> Result<Stats, Failure> {
-        let cred_i = Credential::parse_ccs(CRED_I).unwrap();
+        let cred_i = Credential::parse_ccs(&self.cred_i).map_err(|e| Failure::Edhoc("cred_i", e))?;
         let cred_r = Credential::parse_ccs(CRED_R).unwrap();
         let crypto = self.crypto();
         let mut rxbuf = [0u8; rx::SLOT_LEN];
@@ -244,7 +248,7 @@ impl App {
         let mut c = timer0::now_us();
         let mut initiator = EdhocInitiator::new(crypto, EDHOCMethod::StatStat, EDHOCSuite::CipherSuite2);
         initiator
-            .set_identity(InitiatorIdentity::StatStat { i: I.try_into().unwrap() }, cred_i)
+            .set_identity(InitiatorIdentity::StatStat { i: self.i }, cred_i)
             .map_err(|e| Failure::Edhoc("id", e))?;
         let (initiator, message_1) = initiator
             .prepare_message_1(None, &EadItems::new())
@@ -335,8 +339,20 @@ fn main() -> ! {
     // Seed the master DRBG once (the RNG veneer can stall under load).
     let mut seed = [0u8; 32];
     sw::fill_random(&mut seed);
+
+    // Derive this robot's identity from its device id: HKDF + one P-256 scalar
+    // multiplication (on the order of 100 ms), so feed WDT0 (1 s) around it.
+    let device_id = sw::device_id();
+    sw::keep_alive();
+    let t0 = timer0::now_us();
+    let identity = device_identity::derive(device_id);
+    let derive_us = timer0::now_us().wrapping_sub(t0);
+    sw::keep_alive();
+
     let mut app = App {
         master: ChaCha20Rng::from_seed(seed),
+        cred_i: identity.ccs(),
+        i: identity.private_key,
         last_keep_alive: timer0::now_us(),
         last_uplink: timer0::now_us().wrapping_sub(u32::MAX / 2),
     };
@@ -353,7 +369,12 @@ fn main() -> ! {
         }
 
         if run == 0 {
-            log!(app, "lakers-initiator: EDHOC initiator, host responder over mari, id={:016X}", sw::device_id());
+            log!(app, "lakers-initiator: EDHOC initiator, host responder over mari, id={:016X}", device_id);
+            log!(
+                app,
+                "identity: kid={:016X} pk={:02x}{:02x}{:02x}{:02x} derived in {}ms",
+                device_id, identity.x[0], identity.x[1], identity.x[2], identity.x[3], derive_us / 1000
+            );
         }
         run += 1;
         session = session.wrapping_add(1);

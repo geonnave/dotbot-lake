@@ -228,6 +228,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-identity"
+version = "0.1.0"
+dependencies = [
+ "elliptic-curve",
+ "hexlit",
+ "hkdf",
+ "p256",
+ "sha2",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -456,6 +467,7 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
+ "device-identity",
  "hexlit",
  "lakers",
  "lakers-crypto-rustcrypto",
