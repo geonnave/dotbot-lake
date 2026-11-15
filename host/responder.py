@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import threading
 import time
@@ -278,9 +279,10 @@ def main():
         )
 
     lock = threading.Lock()
+    turn_done = [None]  # set once the turn lock exists: a finished handshake releases it
     sessions = ResponderSessions(
         log=lambda m: print(m, flush=True),
-        on_result=lambda r: print_result(r, secrets=args.verbose),
+        on_result=lambda r: (print_result(r, secrets=args.verbose), turn_done[0] and turn_done[0](r.src)),
         on_event=publisher.publish if publisher else None,
         bind=not args.no_bind,
         publish_secrets=args.publish_secrets,
@@ -303,12 +305,17 @@ def main():
     from turnlock import TurnLock
 
     turns = TurnLock()
+    turn_done[0] = lambda dev: (turns.done(dev), publish_lock_soon())
 
     def publish_lock():
         if publisher is not None:
             with lock:
                 state = turns.state()
             publisher.publish_lock(state)
+
+    def publish_lock_soon():
+        # called from on_result, which runs while `lock` is held: publish from another thread
+        threading.Thread(target=publish_lock, daemon=True).start()
 
     def on_seen(src: int):
         if device is None or src == device:
@@ -327,7 +334,12 @@ def main():
             return
         if not internal and isinstance(cmd, dict) and cmd.get("cmd") in ("handshake", "setpos"):
             with lock:
-                ok = turns.allow(cmd)
+                if cmd.get("cmd") == "setpos" or (cmd.get("target") not in (None, "all")):
+                    tgt = str(cmd.get("target", ""))
+                    targets = [int(tgt, 16)] if re.fullmatch(r"[0-9A-Fa-f]{16}", tgt) else []
+                else:
+                    targets = known_now()
+                ok = turns.allow(cmd, targets)
             if not ok:
                 print(f"cmd: {cmd.get('cmd')} from {str(cmd.get('cid'))[:40]} rejected: not your turn", flush=True)
                 if publisher is not None:

@@ -36,6 +36,8 @@ def _name(raw) -> str:
 @dataclass
 class TurnLock:
     idle_s: float = 20.0
+    busy_s: float = 12.0  # after the action: hold the lock until the handshake ends, at most this long
+    drag_busy_s: float = 8.0  # a drop may or may not start a zone handshake
     viewer_ttl_s: float = 75.0
     clock: Callable[[], float] = time.time
     viewers: dict = field(default_factory=dict)  # cid -> {"name", "seen"}
@@ -69,7 +71,7 @@ class TurnLock:
         for cid in [c for c, v in self.viewers.items() if now - v["seen"] > self.viewer_ttl_s]:
             self._remove(cid)
         if self.holder and now >= self.holder["expires"]:
-            self._pass()
+            self._pass()  # idle, or the action's handshake took too long
         self._settle()
 
     def command(self, cmd: dict) -> tuple[bool, str]:
@@ -104,7 +106,17 @@ class TurnLock:
             self.queue.append(cid)
         return True, f"lock: {cid} queued #{self.queue.index(cid) + 1}"
 
-    def allow(self, cmd: dict) -> bool:
+    def done(self, dev: int) -> None:
+        """A handshake ended (ok) on robot `dev`: once every robot of the holder's action is
+        done, the lock moves on."""
+        h = self.holder
+        if not h or "pending" not in h:
+            return
+        h["pending"].discard(dev)
+        if not h["pending"]:
+            self._pass()
+
+    def allow(self, cmd: dict, targets=None) -> bool:
         """Whether a robot command (handshake / setpos) may go through. In lock mode only the
         holder's; its action (a handshake, or the final setpos of a drag) passes the lock on."""
         self.tick()
@@ -113,8 +125,16 @@ class TurnLock:
         cid = str(cmd.get("cid", "")) if isinstance(cmd, dict) else ""
         if not self.holder or self.holder["cid"] != cid:
             return False
+        if "pending" in self.holder:
+            # the action is running: drags may still move, no second action
+            return cmd.get("cmd") == "setpos" and not cmd.get("final")
         if cmd.get("cmd") == "handshake" or (cmd.get("cmd") == "setpos" and cmd.get("final")):
-            self._pass()
+            # keep the lock until the handshake(s) end, so the next person sees this one finish
+            drag = cmd.get("cmd") == "setpos"
+            self.holder["pending"] = set(targets or [])
+            self.holder["expires"] = self.clock() + (self.drag_busy_s if drag else self.busy_s)
+            if not self.holder["pending"]:
+                self._pass()
         return True
 
     def state(self) -> dict:
