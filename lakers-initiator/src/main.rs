@@ -83,6 +83,8 @@ const SENDS: u32 = 4;
 const KEEP_ALIVE_US: u32 = 100_000;
 /// Floor on the gap between two uplinks when the joined schedule reports none.
 const MIN_UPLINK_GAP_US: u32 = 20_000;
+/// Slotframes between a log line and the uplink before it.
+const LOG_SLOTS: u32 = 2;
 /// How often the idle loop reads the LH2 fix (the solve runs at keep_alive).
 const FIX_POLL_US: u32 = 100_000;
 /// At most one `pos` log line this often, and only for a new fix.
@@ -187,23 +189,27 @@ impl App {
         self.last_keep_alive = timer0::now_us();
     }
 
-    /// Wait until the node may uplink again: one slotframe after the last
-    /// uplink, so log lines and EDHOC frames do not pile up in the TX queue.
-    fn pace_uplink(&mut self) {
-        let gap = sw::min_tx_interval_us().max(MIN_UPLINK_GAP_US);
+    /// Wait until the node may uplink again: `slots` slotframes after the
+    /// last uplink, so log lines and EDHOC frames do not pile up in the TX
+    /// queue.
+    fn pace_uplink(&mut self, slots: u32) {
+        let gap = sw::min_tx_interval_us().max(MIN_UPLINK_GAP_US) * slots;
         while timer0::now_us().wrapping_sub(self.last_uplink) < gap {
             self.tick();
         }
         self.last_uplink = timer0::now_us();
     }
 
+    /// One log line. Two slotframes apart: the network core holds a single
+    /// log buffer, and two lines one slotframe apart were seen to lose the
+    /// first one (15 Nov 2026, the "zone .. left" line before a "pos" line).
     fn log(&mut self, line: &Line) {
-        self.pace_uplink();
+        self.pace_uplink(LOG_SLOTS);
         sw::log_data(&line.buf[..line.len]);
     }
 
     fn send(&mut self, frame: &[u8]) {
-        self.pace_uplink();
+        self.pace_uplink(1);
         sw::send_raw(frame);
     }
 
