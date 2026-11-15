@@ -209,6 +209,139 @@ impl ZoneFsm {
     }
 }
 
+/// Where a position came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The robot's own Lighthouse fix (`get_fix`).
+    Lh2,
+    /// A simulated position from the host (`[0xED, 0x13, x, y]`, a demo
+    /// without Lighthouse).
+    Sim,
+}
+
+impl Source {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Source::Lh2 => "lh2",
+            Source::Sim => "sim",
+        }
+    }
+}
+
+/// One position for [`ZoneFsm::on_fix`]: its own sequence (fresh for every
+/// sample, whatever the source), mm, and the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sample {
+    pub seq: u32,
+    pub x: u32,
+    pub y: u32,
+    pub src: Source,
+}
+
+/// A real fix this recent shadows the simulated position.
+pub const REAL_WINS_US: u32 = 2_000_000;
+/// A simulated position expires this long after its last update.
+pub const SIM_TTL_US: u32 = 30_000_000;
+
+/// Merges the real LH2 fix and a simulated position into one stream of
+/// samples for the zone state machine:
+///
+/// - a fresh LH2 fix (new solve sequence, not (0, 0)) is always a sample;
+/// - while the last real fix is younger than [`REAL_WINS_US`], the simulated
+///   position is ignored (the real one wins);
+/// - otherwise a simulated position younger than [`SIM_TTL_US`] counts as a
+///   fresh fix at every poll, so the same debounce applies (3 polls);
+/// - every sample gets a new sequence number of its own, so the state
+///   machine's freshness check works across both sources.
+///
+/// Times are a free-running u32 microsecond clock (it wraps); poll at least
+/// once per [`REAL_WINS_US`] so the age flags are cleared before a wrap.
+pub struct Fuse {
+    seq: u32,
+    lh2_seq: u32,
+    real_at: u32,
+    real_recent: bool,
+    sim: Option<(u32, u32)>,
+    sim_at: u32,
+}
+
+/// What [`Fuse::set_sim`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimSet {
+    /// Taken (it counts at the next poll).
+    Taken,
+    /// Stored, but a real fix is recent, so it is ignored for now.
+    Shadowed,
+}
+
+impl Fuse {
+    pub const fn new() -> Self {
+        Fuse { seq: 0, lh2_seq: 0, real_at: 0, real_recent: false, sim: None, sim_at: 0 }
+    }
+
+    /// A setpos frame. Negative or zero coordinates are clamped to 1 mm, since
+    /// (0, 0) means "no fix".
+    pub fn set_sim(&mut self, x: i32, y: i32, now: u32) -> SimSet {
+        self.sim = Some((x.max(1) as u32, y.max(1) as u32));
+        self.sim_at = now;
+        if self.real_recent { SimSet::Shadowed } else { SimSet::Taken }
+    }
+
+    /// The simulated position, while it has not expired.
+    pub fn sim(&self) -> Option<(u32, u32)> {
+        self.sim
+    }
+
+    pub fn real_recent(&self) -> bool {
+        self.real_recent
+    }
+
+    fn next(&mut self) -> u32 {
+        self.seq = self.seq.wrapping_add(1);
+        if self.seq == 0 {
+            self.seq = 1;
+        }
+        self.seq
+    }
+
+    /// One poll with the current `get_fix` reading. Returns the sample to feed
+    /// to the zone state machine, if any, and whether the simulated position
+    /// expired at this poll.
+    pub fn poll(&mut self, lh2_seq: u32, x: u32, y: u32, now: u32) -> (Option<Sample>, bool) {
+        if self.real_recent && now.wrapping_sub(self.real_at) >= REAL_WINS_US {
+            self.real_recent = false;
+        }
+        let mut expired = false;
+        if self.sim.is_some() && now.wrapping_sub(self.sim_at) >= SIM_TTL_US {
+            self.sim = None;
+            expired = true;
+        }
+        if lh2_seq != 0 && lh2_seq != self.lh2_seq && !(x == 0 && y == 0) {
+            self.lh2_seq = lh2_seq;
+            self.real_at = now;
+            self.real_recent = true;
+            let seq = self.next();
+            return (Some(Sample { seq, x, y, src: Source::Lh2 }), expired);
+        }
+        if self.real_recent {
+            return (None, expired);
+        }
+        match self.sim {
+            Some((x, y)) => {
+                let seq = self.next();
+                (Some(Sample { seq, x, y, src: Source::Sim }), expired)
+            }
+            None => (None, expired),
+        }
+    }
+}
+
+impl Default for Fuse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +503,71 @@ mod tests {
         f.n(1, 600, 1400);
         assert_eq!(f.fsm.on_result(false), Event::None);
         assert_eq!(f.fsm.state(), State::Free);
+    }
+
+    // -- Fuse: simulated and real positions --------------------------------
+
+    const MS: u32 = 1000;
+
+    #[test]
+    fn sim_counts_at_every_poll_and_drives_the_zone() {
+        let mut fuse = Fuse::new();
+        let mut fsm = ZoneFsm::new(Z);
+        assert_eq!(fuse.poll(0, 0, 0, 0), (None, false));
+        assert_eq!(fuse.set_sim(1500, 1400, 0), SimSet::Taken);
+        let mut events = [Event::None; 3];
+        for (i, t) in [100, 200, 300].iter().enumerate() {
+            let (s, _) = fuse.poll(0, 0, 0, t * MS);
+            let s = s.unwrap();
+            assert_eq!((s.x, s.y, s.src), (1500, 1400, Source::Sim));
+            events[i] = fsm.on_fix(s.seq, s.x, s.y);
+        }
+        assert_eq!(events, [Event::FirstFix, Event::None, Event::Request]);
+    }
+
+    #[test]
+    fn real_fix_wins_for_two_seconds() {
+        let mut fuse = Fuse::new();
+        fuse.set_sim(1500, 1400, 0);
+        let (s, _) = fuse.poll(5, 300, 400, 100 * MS);
+        assert_eq!(s.map(|s| s.src), Some(Source::Lh2));
+        // the same solve again: no sample, and the sim stays shadowed
+        assert_eq!(fuse.poll(5, 300, 400, 200 * MS).0, None);
+        assert_eq!(fuse.set_sim(1600, 1400, 300 * MS), SimSet::Shadowed);
+        assert_eq!(fuse.poll(5, 300, 400, 2_000 * MS).0, None);
+        // 2 s after the last real fix, the sim counts again
+        let (s, _) = fuse.poll(5, 300, 400, 2_100 * MS);
+        assert_eq!(s.map(|s| (s.x, s.src)), Some((1600, Source::Sim)));
+    }
+
+    #[test]
+    fn sim_expires_after_its_ttl() {
+        let mut fuse = Fuse::new();
+        fuse.set_sim(10, 20, 0);
+        assert!(fuse.poll(0, 0, 0, SIM_TTL_US - 1).0.is_some());
+        assert_eq!(fuse.poll(0, 0, 0, SIM_TTL_US), (None, true));
+        assert_eq!(fuse.poll(0, 0, 0, SIM_TTL_US + 100 * MS), (None, false));
+        // an update brings it back
+        fuse.set_sim(10, 20, SIM_TTL_US + 200 * MS);
+        assert!(fuse.poll(0, 0, 0, SIM_TTL_US + 300 * MS).0.is_some());
+    }
+
+    #[test]
+    fn sim_clamps_to_one_mm_and_sequences_never_repeat() {
+        let mut fuse = Fuse::new();
+        fuse.set_sim(-50, 0, 0);
+        let a = fuse.poll(0, 0, 0, 100 * MS).0.unwrap();
+        let b = fuse.poll(7, 900, 900, 200 * MS).0.unwrap();
+        assert_eq!((a.x, a.y), (1, 1));
+        assert!(a.seq != 0 && b.seq != a.seq);
+    }
+
+    #[test]
+    fn clock_wrap_does_not_resurrect_a_real_fix() {
+        let mut fuse = Fuse::new();
+        fuse.set_sim(1500, 1400, u32::MAX - 150 * MS);
+        assert_eq!(fuse.poll(9, 300, 400, u32::MAX - 100 * MS).0.map(|s| s.src), Some(Source::Lh2));
+        // 2.5 s later, across the wrap of the u32 clock
+        assert_eq!(fuse.poll(9, 300, 400, 2_400 * MS).0.map(|s| s.src), Some(Source::Sim));
     }
 }
