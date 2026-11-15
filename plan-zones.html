@@ -1,0 +1,1001 @@
+<title>Restricted zones</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one narrow reading column, figures run wider in scroll boxes; console look (PyDotBot console-web tokens). */
+:root {
+  --canvas: #f4f6fa;
+  --surface: #ffffff;
+  --elevated: #eef1f6;
+  --grid: #dbe1ea;
+  --text: #0f172a;
+  --muted: #5b6577;
+  --accent: #e4032e;
+  --accent-text: #c4001f;
+  --hairline: rgba(15, 23, 42, 0.08);
+  --tyre: #5a6270;
+  --bot-edge: rgba(0, 0, 0, 0.45);
+  --bot-white: rgba(255, 255, 255, 0.95);
+  --bot-dark: rgba(0, 0, 0, 0.7);
+  --bar: #334155;
+  --bar-soft: #94a3b8;
+  /* QR codes stay dark-on-white in both themes so phones can scan them */
+  --qr-bg: #ffffff;
+  --qr-fg: #000000;
+
+  /* state colours, shared across themes (console semantics) */
+  --s-Running: #22c55e;
+  --s-Full: #22d3ee;
+  --s-Programming: #f59e0b;
+  --s-Bootloader: #38bdf8;
+  --s-Inactive: #6b7280;
+  --area-0: #8a93e8;
+  --area-1: #c98ab8;
+  --area-2: #a9b45a;
+  --area-3: #d3a06a;
+
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #14161b; --surface: #1e222b; --elevated: #2a2f3a; --grid: #3a404c;
+    --text: #e6e9ef; --muted: #9aa4b2; --accent: #e4032e; --accent-text: #ff5a73;
+    --hairline: rgba(255, 255, 255, 0.07); --tyre: #4a5160;
+    --bar: #cbd5e1; --bar-soft: #64748b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --canvas: #14161b; --surface: #1e222b; --elevated: #2a2f3a; --grid: #3a404c;
+  --text: #e6e9ef; --muted: #9aa4b2; --accent: #e4032e; --accent-text: #ff5a73;
+  --hairline: rgba(255, 255, 255, 0.07); --tyre: #4a5160;
+  --bar: #cbd5e1; --bar-soft: #64748b;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.55;
+  margin: 0;
+}
+.wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid;
+  gap: 44px;
+}
+h1, h2, h3 { text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(30px, 5vw, 44px); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 20px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; }
+a { color: var(--accent-text); }
+.mono { font-family: var(--font-mono); }
+.eyebrow {
+  font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--muted);
+}
+section { display: grid; gap: 14px; min-width: 0; }
+.sec-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.sec-head .eyebrow { color: var(--accent-text); }
+
+/* header */
+header { display: grid; gap: 16px; }
+.title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.title-row svg { flex: none; }
+.goal { font-size: 17px; max-width: 68ch; }
+.goal b { font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag {
+  font-family: var(--font-mono); font-size: 12px; padding: 3px 9px;
+  border: 1px solid var(--grid); border-radius: 4px; background: var(--surface); color: var(--muted);
+}
+.tag b { color: var(--text); font-weight: 600; }
+
+/* numbers strip */
+.numbers {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden;
+}
+.num { background: var(--surface); padding: 16px 16px 14px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.num .v { font-family: var(--font-mono); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.num .v.long { font-size: 21px; }
+.num .v small { font-size: 14px; color: var(--muted); font-weight: 400; margin-left: 2px; }
+.num .k { font-size: 13px; color: var(--muted); line-height: 1.35; }
+
+/* figures */
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+.fig-box {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
+  overflow-x: auto; padding: 18px;
+}
+.fig-box svg { display: block; width: 100%; height: auto; }
+figcaption { font-size: 13.5px; color: var(--muted); max-width: 80ch; }
+figcaption b { color: var(--text); font-weight: 600; }
+
+/* svg text classes */
+svg text { font-family: var(--font-ui); }
+.t-title { fill: var(--text); font-size: 14px; font-weight: 600; }
+.t-body { fill: var(--muted); font-size: 12px; }
+.t-strong { fill: var(--text); font-size: 12px; font-weight: 500; }
+.t-mono { fill: var(--text); font-family: var(--font-mono); font-size: 11.5px; }
+.t-mono-b { fill: var(--text); font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+.t-acc { fill: var(--accent-text); font-size: 12px; font-weight: 600; }
+.t-small { fill: var(--muted); font-size: 11px; }
+.t-group { fill: var(--muted); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.t-onbar { fill: #0f172a; font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
+.node { fill: var(--surface); stroke: var(--grid); stroke-width: 1.5; }
+.node-soft { fill: var(--elevated); stroke: none; }
+.group { fill: none; stroke: var(--grid); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.link { stroke: var(--text); stroke-width: 1.6; fill: none; }
+.link-radio { stroke: var(--text); stroke-width: 1.6; fill: none; stroke-dasharray: 6 5; }
+.lifeline { stroke: var(--grid); stroke-width: 2; stroke-dasharray: 4 5; }
+.gridline { stroke: var(--hairline); stroke-width: 1; }
+.axis { stroke: var(--muted); stroke-width: 1; }
+.arrowhead { fill: var(--text); }
+.byte { fill: var(--accent); }
+.byte-ext { fill: none; stroke: var(--accent); stroke-width: 1; }
+.byte-down { fill: var(--s-Bootloader); }
+.led-blink { animation: blink 1.6s ease-in-out infinite; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .led-blink { animation: none; } }
+
+/* legend chips */
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--muted); }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono);
+  font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 2px 9px 2px 7px; border-radius: 999px; border: 1px solid var(--grid);
+  background: var(--surface); color: var(--text); white-space: nowrap;
+}
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
+
+/* roadmap */
+.rail { display: block; width: 100%; height: auto; min-width: 560px; }
+.phases { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
+.phase {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
+  padding: 14px 16px 16px; display: grid; gap: 8px; align-content: start; min-width: 0;
+  border-top: 3px solid var(--st);
+}
+.phase-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.phase-n { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.phase ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; }
+.phase li::marker { color: var(--muted); }
+.phase code, .callout code, .slides code { font-family: var(--font-mono); font-size: 0.92em; }
+
+.callout {
+  background: var(--elevated); border-radius: 8px; padding: 14px 16px;
+  display: grid; gap: 6px; font-size: 14px; max-width: 80ch;
+}
+
+/* slides */
+.slides { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.slides li { background: var(--surface); display: grid; grid-template-columns: 44px 1fr auto; gap: 12px; align-items: baseline; padding: 11px 14px; }
+.slides .sn { font-family: var(--font-mono); color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.slides .st { font-weight: 600; }
+.slides .sd { color: var(--muted); font-size: 14px; }
+.slides .sf { font-family: var(--font-mono); font-size: 12px; color: var(--accent-text); white-space: nowrap; }
+.slides .body { min-width: 0; }
+.slides .sp { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.qrs { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; }
+.qr { display: grid; gap: 4px; justify-items: start; width: 156px; min-width: 0; }
+.qr svg { width: 156px; height: 156px; display: block; border-radius: 4px; border: 1px solid var(--grid); }
+.qr .ql { font-weight: 600; font-size: 13px; }
+.qr .qu { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .slides li { grid-template-columns: 32px 1fr; }
+  .slides .sf { grid-column: 2; }
+}
+footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--grid); padding-top: 14px; }
+
+/* ---------- plan-zones additions (same tokens as plan.html) ---------- */
+:root {
+  --led-free: #38bdf8;
+  --led-wait: #facc15;
+  --led-ok: #22c55e;
+  --led-no: #e4032e;
+  --bot-body: #cbd5e1;
+  --zone: #e4032e;
+  --zone-wash: rgba(228, 3, 46, 0.07);
+  --field-wash: rgba(138, 147, 232, 0.07);
+  --margin-wash: rgba(250, 204, 21, 0.16);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bot-body: #64748b; --zone-wash: rgba(255, 90, 115, 0.10); --field-wash: rgba(138, 147, 232, 0.10); --margin-wash: rgba(250, 204, 21, 0.12); }
+}
+:root[data-theme="dark"] { --bot-body: #64748b; --zone-wash: rgba(255, 90, 115, 0.10); --field-wash: rgba(138, 147, 232, 0.10); --margin-wash: rgba(250, 204, 21, 0.12); }
+
+.lede { font-size: 15px; color: var(--muted); max-width: 76ch; }
+.lede b { color: var(--text); font-weight: 600; }
+
+/* decision strip */
+.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.decision { background: var(--surface); padding: 14px 16px; display: grid; gap: 4px; align-content: start; min-width: 0; }
+.decision .k { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.decision .v { font-weight: 600; font-size: 15.5px; line-height: 1.3; }
+.decision .d { font-size: 13px; color: var(--muted); line-height: 1.4; }
+
+/* cards (framings, enforcement, findings) */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.card {
+  background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
+  padding: 14px 16px 16px; display: grid; gap: 8px; align-content: start; min-width: 0;
+  border-top: 3px solid var(--st, var(--grid));
+}
+.card.pick { box-shadow: 0 0 0 1.5px var(--st) inset; }
+.card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.card .kicker { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.card p { font-size: 14px; }
+.card ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; }
+.card li::marker { color: var(--muted); }
+.card .pro li::marker { color: var(--s-Running); }
+.card .con li::marker { color: var(--accent); }
+.card .lbl { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-top: 2px; }
+.card code, .finding code, .risk code, .callout code, .step code { font-family: var(--font-mono); font-size: 0.9em; }
+
+/* findings */
+.findings { display: grid; gap: 12px; }
+.finding { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; grid-template-columns: 34px 1fr; column-gap: 12px; }
+.finding .qn { font-family: var(--font-mono); font-size: 13px; color: var(--accent-text); font-weight: 600; padding-top: 1px; }
+.finding .q { font-weight: 600; }
+.finding .a { font-size: 14.5px; }
+.finding .a b { font-weight: 600; }
+.finding ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; color: var(--text); }
+.finding .refs { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); display: grid; gap: 2px; overflow-wrap: anywhere; }
+.finding .refs span::before { content: "ref  "; color: var(--accent-text); }
+.verdict { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--grid); margin-right: 6px; vertical-align: 1px; }
+
+/* proves / does not */
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.callout ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; }
+.callout.ok { border-left: 3px solid var(--s-Running); }
+.callout.no { border-left: 3px solid var(--accent); }
+
+/* build steps */
+.steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.step { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; padding: 12px 14px 14px; display: grid; gap: 6px; align-content: start; border-left: 4px solid var(--st); min-width: 0; }
+.step .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.step .n { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.step .eff { font-family: var(--font-mono); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.step p { font-size: 13.5px; color: var(--muted); }
+.step .done-when { font-size: 13px; }
+.step .done-when b { font-weight: 600; }
+
+/* risks */
+.risks { display: grid; gap: 1px; background: var(--grid); border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.risk { background: var(--surface); padding: 11px 14px; display: grid; grid-template-columns: 74px 1fr; gap: 4px 12px; min-width: 0; }
+.risk .lv { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; padding-top: 2px; }
+.risk .rt { font-weight: 600; font-size: 14.5px; }
+.risk .rm { grid-column: 2; font-size: 13.5px; color: var(--muted); }
+@media (max-width: 560px) { .risk { grid-template-columns: 1fr; } .risk .rm { grid-column: 1; } }
+
+/* schema table */
+.schema { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.schema th, .schema td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+.schema th { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.schema td:first-child { font-family: var(--font-mono); white-space: nowrap; }
+.table-box { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px; overflow-x: auto; }
+
+/* questions */
+.questions { display: grid; gap: 10px; }
+.question { background: var(--elevated); border-radius: 8px; padding: 12px 16px; display: grid; gap: 6px; font-size: 14px; }
+.question .qq { font-weight: 600; }
+.question .rec { color: var(--muted); font-size: 13.5px; }
+.question .rec b { color: var(--text); }
+
+svg text.halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+</style>
+
+<!--
+  DotBot drawing: a simplified static port of BotGlyph.tsx
+  (PyDotBot console-web, Inria, BSD-3-Clause).
+-->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="bot" viewBox="-24 -24 48 48">
+      <rect x="-22" y="-9" width="6.5" height="18" rx="2" style="fill:var(--tyre);stroke:var(--bot-edge);stroke-width:1"/>
+      <rect x="15.5" y="-9" width="6.5" height="18" rx="2" style="fill:var(--tyre);stroke:var(--bot-edge);stroke-width:1"/>
+      <polygon points="-12,-19 12,-19 17,-14 17,14 12,19 -12,19 -17,14 -17,-14" style="fill:var(--botc,#22c55e);stroke:var(--bot-edge);stroke-width:1"/>
+      <circle cx="0" cy="6" r="2.6" style="fill:var(--bot-white);stroke:var(--bot-dark);stroke-width:0.8"/>
+      <circle cx="0" cy="-7" r="5.8" style="fill:var(--bot-dark)"/>
+      <circle class="led" cx="0" cy="-7" r="4" style="fill:var(--led,#38bdf8);stroke:var(--bot-white);stroke-width:1.4"/>
+    </symbol>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+    </marker>
+    <marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/>
+    </marker>
+    <marker id="ah-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/>
+    </marker>
+    <marker id="ah-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" style="fill:var(--s-Bootloader)"/>
+    </marker>
+  </defs>
+</svg>
+
+<div class="wrap">
+  <header id="hdr"></header>
+  <section id="decisions-sec"></section>
+  <section id="fig1"></section>
+  <section id="framings-sec"></section>
+  <section id="fig2"></section>
+  <section id="fig3"></section>
+  <section id="fig4"></section>
+  <section id="findings-sec"></section>
+  <section id="fig5"></section>
+  <section id="risks-sec"></section>
+  <section id="fig6"></section>
+  <section id="questions-sec"></section>
+  <footer id="ftr"></footer>
+</div>
+
+<script>
+/* ---------- all content lives here ---------- */
+const DATA = {
+  meta: {
+    title: "Restricted zones",
+    eyebrow: "dotbot-lake · next demo · plan drafted 15 Nov 2026",
+    goal: "Robots roam the arena freely, but one area inside it is <b>restricted</b>. A robot that wants to enter stops at the line, runs an <b>EDHOC</b> handshake with the zone's gate, and goes in only when the gate says yes. Proposed story: the zone belongs to <b>someone else</b>, who decides through <b>ELA</b> (draft-ietf-lake-authz).",
+    note: "Planning and feasibility only. Nothing here is built yet. Builds on lakers-initiator (robot as EDHOC Initiator over mari) and the per-robot identity branch.",
+    tags: [["swarmit", "0.12.0"], ["pydotbot", "0.34.0"], ["lakers", "cac9ef7"], ["robots", "5 × DotBot v3"], ["arena", "2 × 2 m field"]]
+  },
+
+  states: {
+    free: { label: "Free", led: "var(--led-free)", d: "roams the field, no zone session" },
+    wait: { label: "Waiting at the line", led: "var(--led-wait)", d: "stopped, handshake running", blink: true },
+    ok:   { label: "Authorized inside", led: "var(--led-ok)", d: "lease valid, counting down" },
+    no:   { label: "Refused / evicted", led: "var(--led-no)", d: "backs off or drives out" }
+  },
+
+  decisions: [
+    { k: "Scenario", v: "A pharmacy zone owned by a third party", d: "Robot = U, zone gate = V, zone owner's server = W with a per-zone ACL (ELA). Lease and eviction as the closing beats." },
+    { k: "Enforcement", v: "Hybrid", d: "Robot stops and asks; gate and owner decide; server watches secure-side positions and flags intruders." },
+    { k: "Position", v: "On the robot, already calibrated", d: "LH2 veneers return mm in the site frame. Needs a SPIM4 handler and 2 small bindings." },
+    { k: "Motion", v: "The biggest build item", d: "Today's image has no motor code. Plan: link the zone logic into the C sandbox dotbot app (waypoint follower)." },
+    { k: "Effort", v: "~2 days, 2 people", d: "Hand-carried checkpoint demo after ~5 h; moving robots by end of day 2 morning; ELA + eviction by end of day 2." }
+  ],
+
+  arena: {
+    caption: "<b>Figure 1. The arena, one moment of the demo.</b> The C405 field (2 × 2 m, site frame: zero at the anchor, x right, y down, mm). The restricted zone is a plain named rectangle; the yellow band is the 100 mm margin where a robot stops and asks. LED colours are the ones the robots show. The dotted arrow is the waiting robot's next waypoint, held until the lease arrives.",
+    w: 2000, h: 2000, grid: 500,
+    zone: { name: "pharmacy", owner: "owner: hospital (W)", x: 1100, y: 900, w: 800, h: 1000 },
+    margin: 100,
+    bots: [
+      { x: 430,  y: 470,  state: "free", label: "free", note: "follows its tour", path: [[430, 470], [760, 330], [930, 640]] },
+      { x: 420,  y: 1080, state: "free", label: "free", note: "tour stays outside" },
+      { x: 870,  y: 1350, state: "wait", label: "waiting", note: "EDHOC + ELA", held: [[870, 1350], [1300, 1480]], left: true },
+      { x: 1500, y: 1250, state: "ok",   label: "inside", note: "lease 22 s left", lease: 22 / 30 },
+      { x: 880,  y: 1780, state: "no",   label: "refused", note: "not on the ACL, backs off", path: [[880, 1780], [640, 1860]], pathClass: "no" }
+    ],
+    intruder: { x: 1640, y: 1620, label: "intrusion", note: "no lease: alarm" }
+  },
+
+  framings: {
+    intro: "Three ways to tell the story, all buildable with 5 robots. They differ in who decides and what the audience learns.",
+    items: [
+      {
+        key: "F1", title: "Badge at the door", sub: "Geo's idea as stated", st: "var(--s-Inactive)",
+        p: "The gate authenticates the robot with plain EDHOC and checks its own allow list. Any secured area: a lab, a server room.",
+        pro: ["Smallest step from today: phase 3 handshake, unchanged", "Good day-1 milestone and fallback"],
+        con: ["Authorization is the gate's own list: nothing a password could not show", "No third party, so ELA has no role"]
+      },
+      {
+        key: "F2", title: "The pharmacy belongs to someone else", sub: "ELA, recommended", st: "var(--accent)", pick: true,
+        p: "Hospital delivery robots come from a vendor; the pharmacy is controlled by the hospital's pharmacy service. The robot (U) asks the zone gate (V); the gate asks the zone owner's enrollment server (W), which decides from a per-zone ACL and returns a voucher. The robot learns the owner vouched for this gate.",
+        pro: ["Exactly the draft-ietf-lake-authz story; Geo co-authors it", "Phase 6 of the current plan already targets ELA", "lakers ships ELA (no_std) and lakers-python exposes U, V, W", "Per-zone answers are visible: same robot, yes for one zone, no for another"],
+        con: ["One extra P-256 ECDH on the robot (estimate ~100 ms)", "message_1 grows (estimate 75 to 90 B, fits a 255 B mari packet)", "W must run as its own process to be honest"]
+      },
+      {
+        key: "F3", title: "Cold room with a timer", sub: "lease and revocation", st: "var(--s-Bootloader)",
+        p: "A robot may stay in cold storage 30 s at most. The lease rides inside message_4; it expires and the robot leaves or renews. The owner revokes a robot reported lost: it is evicted, LED red.",
+        pro: ["Strong visual beats: countdown, eviction", "Shows the session has a lifetime, not just a start"],
+        con: ["On its own it is lifecycle, not an authorization story", "Needs an authenticated evict message after the handshake"]
+      }
+    ],
+    rec: "Recommendation: F2, with F3's lease and eviction as the closing beats. F1 is what runs at the end of day 1 and stays as the fallback."
+  },
+
+  fsm: {
+    caption: "<b>Figure 2. Robot zone states.</b> One state machine on the robot. The handshake starts only on the FREE to WAITING edge, never while moving inside the field. LEAVING drives back out through the point it entered, LED red when evicted and yellow when the lease ran out.",
+    nodes: [
+      { id: "free",    x: 110, y: 120, label: "FREE",    st: "free", sub: "LED blue" },
+      { id: "wait",    x: 400, y: 120, label: "WAITING", st: "wait", sub: "LED yellow, braked" },
+      { id: "inside",  x: 690, y: 120, label: "INSIDE",  st: "ok",   sub: "LED green, lease" },
+      { id: "refused", x: 400, y: 300, label: "REFUSED", st: "no",   sub: "LED red, 3 s" },
+      { id: "leaving", x: 690, y: 300, label: "LEAVING", st: "no",   sub: "LED red or yellow" }
+    ],
+    edges: [
+      { d: "M178 120 H330", lx: 254, ly: 90, t: "next segment enters", t2: "zone + margin, no lease" },
+      { d: "M470 120 H620", lx: 545, ly: 90, t: "message_4 OK", t2: "+ lease in EAD_4" },
+      { d: "M400 146 V274", lx: 412, ly: 205, t: "error, no voucher,", t2: "or 4 resends lost", anchor: "start" },
+      { d: "M330 300 H140 V150", lx: 235, ly: 272, t: "drop zone waypoints,", t2: "back off 200 mm" },
+      { d: "M690 146 V274", lx: 702, ly: 205, t: "lease ends or", t2: "authenticated evict", anchor: "start" },
+      { d: "M690 328 V380 H60 V150", lx: 400, ly: 370, t: "outside zone + margin", t2: "" },
+      { d: "M730 92 C 740 40, 820 60, 762 112", lx: 784, ly: 40, t: "renew before expiry", t2: "(new handshake)", anchor: "start" }
+    ]
+  },
+
+  seq: {
+    caption: "<b>Figure 3. Message sequence for one entry.</b> The trigger is on the robot: its next waypoint segment crosses the zone and it holds no lease. V and W run on the deploy server, as separate processes; the robot reaches V over mari, gateway and MQTT as today. Sizes marked est. are estimates, not measured.",
+    actors: [
+      { name: "Mission script", sub: "waypoint tours" },
+      { name: "Robot", sub: "U · Initiator" },
+      { name: "Zone gate", sub: "V · Responder" },
+      { name: "Zone owner", sub: "W · enrollment" }
+    ],
+    steps: [
+      { k: "msg", from: 0, to: 1, t: "waypoints", s: "LH2_WAYPOINTS, crosses the zone" },
+      { k: "note", at: 1, t: "TRIGGER: next segment enters zone", s: "brake at the margin · LED yellow", trigger: true },
+      { k: "msg", from: 1, to: 2, t: "message_1 + EAD_1", s: "LOC_W + ID_U encrypted for W (est. 75 to 90 B)", up: true },
+      { k: "msg", from: 2, to: 3, t: "Voucher Request", s: "server side, not on the radio" },
+      { k: "note", at: 3, t: "ACL[pharmacy] contains ID_U?", s: "the owner decides, per zone" },
+      { k: "msg", from: 3, to: 2, t: "Voucher Response", s: "or a refusal: V sends an EDHOC error" },
+      { k: "msg", from: 2, to: 1, t: "message_2 + EAD_2 (voucher)", s: "robot checks W vouched for this V" },
+      { k: "msg", from: 1, to: 2, t: "message_3", s: "robot proves its per-device key", up: true },
+      { k: "msg", from: 2, to: 1, t: "message_4 + EAD_4 (lease)", s: "zone id + 30 s, encrypted inside message_4" },
+      { k: "note", at: 1, t: "LED green · release brake", s: "resume waypoints into the zone", ok: true },
+      { k: "note", at: 2, t: "W revokes ID_U, or lease ends", s: "lease end needs no message" },
+      { k: "msg", from: 2, to: 1, t: "evict", s: "MAC with an EDHOC exporter key", evict: true },
+      { k: "note", at: 1, t: "LED red · drive out the way it came", s: "then FREE again", no: true }
+    ]
+  },
+
+  enforcement: {
+    caption: "<b>Figure 4. Who enforces the zone.</b> The hybrid lets each party do only what it can honestly do: the robot can stop, the gate and owner can decide, and the server can check a position the sandbox cannot forge.",
+    options: [
+      {
+        key: "(a)", title: "Robot self-enforces", st: "var(--s-Inactive)",
+        p: "The robot knows the zone rectangle, sees its own position, stops at the margin, handshakes, enters on success.",
+        pro: ["Stops even if a controller sends it straight in", "Gives the visible moment: stop at the line, yellow, then green"],
+        con: ["Cooperative only: a modified image ignores it", "Keys and zone live in the non-secure app"]
+      },
+      {
+        key: "(b)", title: "Controller enforces", st: "var(--s-Inactive)",
+        p: "Waypoints into the zone are refused until the robot's handshake succeeded.",
+        pro: ["Pure Python policy, no robot geofence", "Easy to change live"],
+        con: ["The controller would only be restraining itself: anyone on the broker can send waypoints", "No stop at the line unless the controller stages it", "pydotbot's controller is not ours; it would need a proxy"]
+      },
+      {
+        key: "(c)", title: "Hybrid", st: "var(--s-Running)", pick: true,
+        p: "Robot does (a). V and W decide and issue a lease inside the authenticated message_4. The server reads each robot's secure-side position (swarmit STATUS, 1 Hz) and raises an intrusion for any robot inside without a lease.",
+        pro: ["Prevention where the robot cooperates, detection where it does not", "The intrusion check uses a position written by secure code: the app can freeze it, not forge it", "No change to pydotbot or swarmit"],
+        con: ["Three places to build: robot, gate, monitor", "Detection is 1 Hz, so an intruder shows ~1 s late"]
+      }
+    ],
+    proves: {
+      title: "What EDHOC proves here",
+      items: [
+        "The robot holds the private key of its per-device credential (message_3), bound to its radio address by the server.",
+        "The gate holds its key: the robot will not accept a lease or an evict from a fake gate (message_2, message_4).",
+        "Fresh session keys on both sides; message_4 confirms them, so the lease is authenticated and confidential.",
+        "With ELA: the zone owner W authorized this robot for this gate, and the robot learns that W vouched for V. The decision belongs to the owner, not to the robot vendor or the gate operator."
+      ]
+    },
+    limits: {
+      title: "What it does not prove, and what an attacker can do",
+      items: [
+        "Where the robot is. Position is a separate sensor. The sandbox cannot forge the STATUS position, but can freeze it by not forwarding SPIM4; LH2 itself can be spoofed physically (out of scope).",
+        "That the robot obeys. A modified image drives in anyway; the monitor detects it, nothing stops it. Say detection, not prevention.",
+        "Strong identity. Demo keys come from the device id and a shared demo secret, and sit in non-secure RAM: anyone who can flash an image can impersonate. Production needs per-device keys in the secure world.",
+        "Jamming or a dead gate keeps robots waiting at the line: the zone fails closed, which is the safe direction."
+      ]
+    }
+  },
+
+  findings: [
+    {
+      q: "Can a sandbox app get its own LH2 position?", verdict: "Yes", vc: "var(--s-Running)",
+      a: "<b>Yes, already calibrated, in mm.</b> <code>swarmit_localization_get_position</code> and <code>get_fix</code> fill a <code>position_2d_t {x, y: u32}</code> in mm in the site frame. The secure side applies the station homography and its valid rectangle, and returns nothing without a calibration. The calibration is pushed over the air (<code>dotbot swarm calibrate-lh2 push</code>), stored by the network core and loaded by the bootloader when the app starts. No calibration code is needed in the app.",
+      bullets: [
+        "The solve runs inside <code>swarmit_keep_alive</code>, fed by the app's SPIM4 handler calling <code>swarmit_localization_handle_isr</code>. Both are required.",
+        "<code>get_fix</code> also returns a solve sequence number, so a stale fix is distinguishable from a robot standing still.",
+        "The two structs are trivial (two u32, 4-byte aligned): binding them in swarmit-nsc is ~15 lines. Raw counts and floor lines exist but are not needed."
+      ],
+      refs: [
+        "swarmit 0.12.0 device/bootloader/Source/cmse_implib.h:45-60",
+        "swarmit 0.12.0 device/bootloader/Source/cmse_implib.c:41-57 (solve in keep_alive), :124-144, :155-161",
+        "swarmit 0.12.0 device/bootloader/Source/localization.h:28-31 (mm), localization.c:165-210",
+        "swarmit 0.12.0 device/bootloader/Source/main.c:276-284, :412 (calibration loaded at app start), :418 (SPIM4 to the app)"
+      ]
+    },
+    {
+      q: "Does the host know the positions too?", verdict: "Yes, 1 Hz", vc: "var(--s-Running)",
+      a: "<b>Yes, and from a source the app cannot forge.</b> The network core sends a swarmit STATUS frame every second carrying <code>current_position</code>, whatever the app does. That variable lives in <code>.shared_data</code> at 0x20006000, inside the 32 KiB of secure RAM; only secure code writes it. swarmit's controller already parses it.",
+      bullets: [
+        "Good for the intrusion monitor (enforcement option c).",
+        "Too slow and coarse for steering; motion uses the on-robot fix."
+      ],
+      refs: [
+        "swarmit 0.12.0 device/network_core/Source/main.c:338 (1 s timer), :359-391 (STATUS with position)",
+        "swarmit 0.12.0 device/bootloader/Setup/flash_placement.xml:24, main.c:157-158 (secure RAM)",
+        "swarmit 0.12.0 swarmit/testbed/protocol.py:280, controller.py:579-595"
+      ]
+    },
+    {
+      q: "Can a sandbox app drive the motors?", verdict: "Yes, with work", vc: "var(--s-Programming)",
+      a: "<b>Yes, directly, no veneer.</b> The bootloader leaves PWM0-3, QDEC0-1, TIMER0-1 and GPIO ports P0/P1 non-secure; only the LH2 pins, P1.04, P1.07 and P0.05 stay secure. DotBot-firmware's sandbox apps drive the motors themselves (PWM0, 4 channels, 10 kHz). In the full <code>dotbot</code> sandbox app, motion is <b>commanded by the controller as waypoints over the radio</b> and <b>executed on the robot</b> by a waypoint follower that fuses the LH2 fix and the wheel encoders, and reports back in the DotBot advertisement.",
+      bullets: [
+        "lakers-initiator has no motor code today: this is the largest build item.",
+        "Waypoint mode has no dead-man timeout (only raw and velocity modes do), so a robot keeps driving a batch when the host goes quiet: one more reason for the on-robot geofence.",
+        "Options: link the Rust zone + EDHOC logic as a static library into the C <code>dotbot</code> app (reuses a tested follower; needs the SES/Docker build), or write a small Rust go-to-point controller (one toolchain; tuning risk)."
+      ],
+      refs: [
+        "swarmit 0.12.0 device/bootloader/Source/main.c:169, :179-186, :201-202, :237-253",
+        "DotBot-firmware f77647c apps-sandbox/dotbot/main.c:145, :193, :257-269, :293, :302-304",
+        "DotBot-firmware f77647c apps-sandbox/motors/main.c:46-67",
+        "DotBot-libs 5bd3f51 drv/motors/motors.c:24-25, :52-53; drv/dotbot_control/dotbot_control.c:302-358, :524-527, :621-657"
+      ]
+    },
+    {
+      q: "What is an area in a site pack, and can it be a restricted zone?", verdict: "Partly", vc: "var(--s-Programming)",
+      a: "<b>An axis-aligned rectangle, nothing more.</b> <code>[areas.&lt;name&gt;]</code> with <code>x, y, w, h</code> in mm in the site frame (zero at the anchor, x right, y down), plus an optional <code>role</code> limited to <code>field</code>, <code>staging</code> or <code>corner</code>. The schema is strict, so <code>role = \"restricted\"</code>, extra keys or polygons are rejected by pydotbot 0.34. A plain named area with no role is valid, and the console draws every area as a named outline, role-less ones in a free palette colour.",
+      bullets: [
+        "So: zone geometry as a plain area (<code>[areas.pharmacy]</code>), drawn by the console for free.",
+        "Policy (owner, ACL, lease) stays in dotbot-lake, in a <code>zones.toml</code> that names the area.",
+        "A rectangle is enough for the demo; a polygon would need a pydotbot change."
+      ],
+      refs: [
+        "dotbot-workspace sites/c405-arena/site.toml:5-6, :13-36",
+        "pydotbot 0.34.0 dotbot/area.py:22, :33-58; dotbot/config.py:104-107, :158-168, :207-224",
+        "pydotbot 0.34.0 dotbot/console-web/src/areaColor.ts:15-31; MapView.tsx:128, :327-352"
+      ]
+    },
+    {
+      q: "Can EDHOC frames and DotBot motion share one image and one broker?", verdict: "Yes", vc: "var(--s-Running)",
+      a: "<b>Yes.</b> Uplink: both ride <code>swarmit_send_raw_data</code> as DOTBOT_APP payloads; pydotbot's adapter drops any payload it cannot parse, so 0xED frames are ignored, and swarmit's controller only reads its own protocol. Downlink: the network core passes every payload whose first byte is not a swarmit control type to the app, so waypoints (type 0x08) and lake frames (0xED) both arrive.",
+      bullets: ["Run one waypoint source at a time: either the mission script or the pydotbot console."],
+      refs: [
+        "pydotbot 0.34.0 dotbot/adapter.py:193-199",
+        "swarmit 0.12.0 swarmit/testbed/adapter.py:220; device/network_core/Source/main.c:118, :663-675"
+      ]
+    },
+    {
+      q: "Is ELA available on both ends?", verdict: "Yes", vc: "var(--s-Running)",
+      a: "<b>Yes.</b> The pinned lakers has <code>lakers-ead-authz</code> (no_std) with the device (U), authenticator (V) and server (W) roles, including a server variant where the application decides from the decrypted ID_U. lakers-python 0.6.2 exposes AuthzDevice, AuthzAutenticator, AuthzEnrollmentServer and AuthzServerUserAcl. EAD_4 is supported on both sides, which is where the lease goes.",
+      bullets: [
+        "The built-in ACL holds one-byte kids; the per-device kid is 8 bytes. Use the user-ACL variant and keep the per-zone ACL in W's own code.",
+        "mari packets are up to 255 B; the ELA message_1 estimate fits."
+      ],
+      refs: [
+        "lakers cac9ef7 ead/lakers-ead-authz/src/device.rs:29-67; server.rs:22-29, :66-96",
+        "lakers cac9ef7 lib/src/lib.rs:275-278 (prepare_message_4 with EAD_4), :479-490",
+        "mari firmware/mari/models.h:45"
+      ]
+    },
+    {
+      q: "Anything that breaks once robots are calibrated?", verdict: "Watch", vc: "var(--accent)",
+      a: "<b>Likely, in today's lakers-initiator.</b> Its vector table sends every IRQ except IPC to DefaultHandler. With a calibration present, the bootloader starts LH2 at app start and retargets SPIM4 (IRQ 10) to the app; the first sweep would land in DefaultHandler, which loops until WDT0 resets the robot. Today's robots probably carry no calibration. Unverified on hardware; step 1 adds the SPIM4 handler anyway.",
+      bullets: [],
+      refs: [
+        "dotbot-lake lakers-initiator/src/rx.rs:28-44",
+        "swarmit 0.12.0 device/bootloader/Source/localization.c:79-89, main.c:412, :418",
+        "DotBot-libs 5bd3f51 bsp/nrf/lh2_default.c:171, :187 (NVIC_EnableIRQ; workspace HEAD, not the exact swarmit pin)"
+      ]
+    }
+  ],
+
+  build: {
+    caption: "<b>Figure 5. Build plan, two lanes.</b> Rough effort in focused hours, laid out for two people (robot firmware; server and web). Milestones are demos on their own: if motion slips, the hand-carried checkpoint demo with ELA still runs.",
+    hours: 18, day: 8,
+    lanes: { robot: { label: "robot", color: "var(--area-0)" }, server: { label: "server", color: "var(--area-1)" }, web: { label: "web", color: "var(--area-2)" }, all: { label: "both", color: "var(--bar-soft)" } },
+    milestones: [
+      { at: 5, t: "M1 checkpoint demo" },
+      { at: 11, t: "M2 moving robots" },
+      { at: 16, t: "M3 ELA + eviction" }
+    ],
+    steps: [
+      { n: 1, lane: "robot", start: 0, h: 2, title: "Position on the robot",
+        p: "Bind <code>get_fix</code> and <code>handle_isr</code> in swarmit-nsc; add the SPIM4 handler (IRQ 10) to the vector table; log <code>pos x y seq</code> once a second.",
+        done: "a robot pushed by hand logs positions that match the console map." },
+      { n: 2, lane: "robot", start: 2, h: 3, title: "Checkpoint firmware",
+        p: "Zone rectangle + margin as constants generated from zones.toml; the zone state machine (Figure 2) driven by position alone; handshake on entering the margin; LED states; <code>zone ...</code> log lines.",
+        done: "carrying a robot in turns it yellow then green; a robot off the list turns red." },
+      { n: 3, lane: "server", start: 0, h: 3, title: "Gate V on the server",
+        p: "The responder becomes the gate: zones.toml (area name, ACL, lease seconds); lease in EAD_4; zone events; retained <code>zones</code> topic. Extend test_offline.",
+        done: "offline tests cover grant, refusal and lease contents." },
+      { n: 4, lane: "web", start: 3, h: 4, title: "Intrusion monitor + map mode",
+        p: "Parse swarmit STATUS frames (1 Hz, secure-side position); raise <code>zone_intrusion</code>; map mode draws the zone and robot states (Figure 6). Coordinate with the frontend work in main.",
+        done: "a robot carried in by hand with the app stopped shows as an intruder." },
+      { n: 5, lane: "robot", start: 5, h: 6, title: "Motion: follow waypoints, stop at the line",
+        p: "Build the zone + EDHOC logic as a Rust static library and link it into the C sandbox <code>dotbot</code> app; check each waypoint segment against zone + margin; brake before message_1. Fallback: small Rust go-to-point controller.",
+        done: "a robot sent through the zone stops at the margin, waits, enters on green." },
+      { n: 6, lane: "server", start: 7, h: 2, title: "Mission script",
+        p: "Random waypoint tours for 5 robots over MQTT using pydotbot's LH2_WAYPOINTS payload; about one tour in three crosses the zone.",
+        done: "5 robots touring for 10 minutes without a collision pile-up." },
+      { n: 7, lane: "server", start: 9, h: 3, title: "ELA: V and W",
+        p: "V uses AuthzAutenticator; W is its own process with AuthzServerUserAcl and a per-zone ACL keyed by device id; voucher request over local HTTP.",
+        done: "lakers-python U → V → W offline round trip, both yes and no." },
+      { n: 8, lane: "robot", start: 11, h: 3, title: "ELA: U on the robot",
+        p: "lakers-ead-authz device in the initiator: EAD_1 in message_1, voucher check on message_2; measure the new sizes and robot time.",
+        done: "robot log shows voucher OK, sizes and time recorded for the slides." },
+      { n: 9, lane: "robot", start: 14, h: 2, title: "Lease end, revoke, evict",
+        p: "Robot-side lease timer; evict frame MACed with an EDHOC exporter key; W revocation triggers V's evict; LEAVING drives out the way it came.",
+        done: "revoking one robot in W turns it red and it leaves within ~2 s." },
+      { n: 10, lane: "all", start: 16, h: 2, title: "Rehearsal with 5 robots",
+        p: "Full run on the C405 field; time from stop to green per robot; check the downlink budget; record a backup video.",
+        done: "three clean runs in a row." }
+    ]
+  },
+
+  risks: [
+    { lv: "High", c: "var(--accent)", t: "Motion integration slips", m: "The C app + Rust library + SES/Docker build is the unknown. Time-box step 5 to half a day; the hand-carried checkpoint demo (steps 1 to 4, 7, 8) is a full demo without it." },
+    { lv: "High", c: "var(--accent)", t: "Lighthouse at the venue", m: "No fix, no zone. Bring two base stations and mounts, use the spin calibration (calibrate-lh2 collect --spin), push it, rehearse first at C405." },
+    { lv: "Med", c: "var(--s-Programming)", t: "Position jitter at the line", m: "Trigger on the 100 mm margin, require 3 consecutive fresh fixes (get_fix sequence), and use the same margin on the way out (hysteresis)." },
+    { lv: "Med", c: "var(--s-Programming)", t: "Main loop blocked during crypto", m: "Each EDHOC step takes 100 to 300 ms of CPU. Brake before message_1; the robot is stationary while it waits anyway. Keep keep_alive under 1 s (WDT0)." },
+    { lv: "Med", c: "var(--s-Programming)", t: "Demo-grade identity and cooperative enforcement", m: "Say it on the slide: keys from a shared demo secret in non-secure RAM; the robot obeys by choice; the monitor detects, it does not prevent." },
+    { lv: "Low", c: "var(--s-Inactive)", t: "Message sizes with ELA", m: "Estimated 75 to 90 B for message_1, under the 255 B mari packet. Measure in step 8." },
+    { lv: "Low", c: "var(--s-Inactive)", t: "Downlink budget", m: "About 45 downlink messages per second for the swarm. 5 robots × 2 handshake downlinks plus waypoint batches is well inside." },
+    { lv: "Low", c: "var(--s-Inactive)", t: "Shared web and event schema", m: "The frontend is being built in main by other work. Agree on the zone events and on mm vs m (events.py says metres, the site frame is mm) before step 4; do not edit main from this branch." }
+  ],
+
+  web: {
+    caption: "<b>Figure 6. The live page in map mode.</b> The zone and the field come from the site pack areas; robot dots take the LED colour of their state; a ring counts the lease down; intruders pulse. The event log reads like the sequence in Figure 3.",
+    log: [
+      ["12:04:07", "35DD..5B", "zone_wait", "pharmacy, stopped at (870, 1350)"],
+      ["12:04:07", "35DD..5B", "m1", "message_1 + EAD_1, 82 B est."],
+      ["12:04:08", "W", "voucher", "ACL pharmacy: yes"],
+      ["12:04:09", "35DD..5B", "zone_ok", "lease 30 s, key 8be685e2"],
+      ["12:04:11", "A1F0..2C", "zone_fail", "not on ACL pharmacy"],
+      ["12:04:12", "7C3E..90", "zone_intrusion", "inside, no lease"]
+    ],
+    schema: [
+      ["zone_wait", "dev, zone, x, y", "robot stopped at the margin, handshake starting"],
+      ["zone_ok", "dev, zone, lease_s, key", "lease granted (gate side, and the robot log line)"],
+      ["zone_fail", "dev, zone, reason", "not_on_acl, no_voucher, timeout"],
+      ["zone_exit", "dev, zone, why", "lease_end, evicted, done"],
+      ["zone_intrusion", "dev, zone, x, y", "secure-side position inside, no lease"],
+      ["pos", "dev, x, y", "every swarmit STATUS (1 Hz), mm in the site frame"],
+      ["zones (retained topic)", "name, x, y, w, h, owner, lease_s", "published by the gate at start, so the page needs no config"]
+    ],
+    schemaNote: "New ev values and keys for host/events.py (its ALLOWED set has to grow: zone, lease_s, why). Positions in integer mm, matching the site frame."
+  },
+
+  questions: [
+    { q: "Motion: which path for step 5?", opts: "(1) Rust zone + EDHOC as a static library in the C dotbot sandbox app; (2) a small pure-Rust go-to-point controller; (3) no motion, hand-carried robots.", rec: "<b>Recommend (1)</b>: the waypoint follower, encoders and advertisement are already tested. (2) keeps one toolchain but tuning eats the day. (3) is the fallback, not the plan." },
+    { q: "Where does the zone live?", opts: "(1) Geometry as a plain area in the site pack, policy in dotbot-lake's zones.toml; (2) everything in zones.toml.", rec: "<b>Recommend (1)</b>: the pydotbot console draws it with no code. It touches dotbot-workspace sites/, so that edit is yours to approve." },
+    { q: "Who plays W?", opts: "(1) A separate process on the deploy server with its own key; (2) a function inside the gate.", rec: "<b>Recommend (1)</b>: the third-party story only holds if W is visibly separate. It costs one more service in the server start script." },
+    { q: "Plain EDHOC or ELA first?", opts: "(1) Plain EDHOC gate on day 1, ELA on day 2; (2) ELA from the start.", rec: "<b>Recommend (1)</b>: day 1 then ends with a working demo, and ELA is a contained change to message_1 and message_2." }
+  ],
+
+  footer: "Plan for the dotbot-lake restricted-zone demo, drafted 15 Nov 2026 on branch zones. Refs point at swarmit 0.12.0, pydotbot 0.34.0, lakers cac9ef7 and the DotBot-firmware / DotBot-libs heads named in each ref. Effort figures are rough estimates. DotBot drawing simplified from the PyDotBot console-web (Inria, BSD-3-Clause)."
+};
+
+/* ---------- helpers ---------- */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const T = (x, y, s, cls, anchor = "start", extra = "") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}"${extra}>${esc(s)}</text>`;
+const bot = (cx, cy, size, color, led, blink) =>
+  `<use href="#bot" x="${cx - size / 2}" y="${cy - size / 2}" width="${size}" height="${size}" style="--botc:${color};--led:${led}"${blink ? ' class="led-blink"' : ""}/>`;
+const head = (eyebrow, title) => `<div class="sec-head"><span class="eyebrow">${esc(eyebrow)}</span><h2>${esc(title)}</h2></div>`;
+const chip = (label, color) => `<span class="chip"><span class="dot" style="background:${color}"></span>${esc(label)}</span>`;
+const fig = (id, n, title, svgOrHtml, caption, boxed = true) => {
+  document.getElementById(id).innerHTML = head(`Figure ${n}`, title) +
+    `<figure>${boxed ? `<div class="fig-box">${svgOrHtml}</div>` : svgOrHtml}<figcaption>${caption}</figcaption></figure>`;
+};
+const stateBot = (cx, cy, size, key) => {
+  const st = DATA.states[key];
+  return `<circle cx="${cx}" cy="${cy}" r="${size * 0.62}" style="fill:none;stroke:${st.led};stroke-width:2.5;opacity:.85"${st.blink ? ' class="led-blink"' : ""}/>` +
+    bot(cx, cy, size, "var(--bot-body)", st.led, st.blink);
+};
+
+/* ---------- header ---------- */
+function renderHeader() {
+  const m = DATA.meta;
+  const st = Object.values(DATA.states).map(s => chip(s.label, s.led)).join("");
+  document.getElementById("hdr").innerHTML = `
+    <span class="eyebrow">${esc(m.eyebrow)}</span>
+    <div class="title-row">
+      <svg width="172" height="52" viewBox="0 0 172 52" aria-hidden="true">
+        ${bot(26, 26, 48, "var(--bot-body)", "var(--led-free)", false)}
+        ${bot(66, 26, 48, "var(--bot-body)", "var(--led-wait)", true)}
+        ${bot(106, 26, 48, "var(--bot-body)", "var(--led-ok)", false)}
+        ${bot(146, 26, 48, "var(--bot-body)", "var(--led-no)", false)}
+      </svg>
+      <h1>${esc(m.title)}</h1>
+    </div>
+    <p class="goal">${m.goal}</p>
+    <p style="color:var(--muted);font-size:14px">${esc(m.note)}</p>
+    <div class="tags">${m.tags.map(([k, v]) => `<span class="tag">${esc(k)} <b>${esc(v)}</b></span>`).join("")}</div>
+    <div class="legend">${st}</div>`;
+}
+
+/* ---------- decisions ---------- */
+function renderDecisions() {
+  document.getElementById("decisions-sec").innerHTML = head("In one screen", "Decisions") +
+    `<div class="decisions">${DATA.decisions.map(d => `<div class="decision"><span class="k">${esc(d.k)}</span><span class="v">${esc(d.v)}</span><span class="d">${esc(d.d)}</span></div>`).join("")}</div>`;
+}
+
+/* ---------- arena (Figure 1, reused small in Figure 6) ---------- */
+function arena(ox, oy, s, opts = {}) {
+  const A = DATA.arena, z = A.zone, M = A.margin;
+  const X = v => ox + v * s, Y = v => oy + v * s;
+  const big = !opts.small;
+  let g = "";
+  // field
+  g += `<rect x="${X(0)}" y="${Y(0)}" width="${A.w * s}" height="${A.h * s}" rx="4" style="fill:var(--field-wash);stroke:var(--area-0);stroke-width:1.5"/>`;
+  if (big) {
+    for (let v = A.grid; v < A.w; v += A.grid) g += `<line x1="${X(v)}" y1="${Y(0)}" x2="${X(v)}" y2="${Y(A.h)}" class="gridline"/>`;
+    for (let v = A.grid; v < A.h; v += A.grid) g += `<line x1="${X(0)}" y1="${Y(v)}" x2="${X(A.w)}" y2="${Y(v)}" class="gridline"/>`;
+    for (let v = 0; v <= A.w; v += A.grid) g += T(X(v), Y(0) - 8, v, "t-small", "middle");
+    for (let v = A.grid; v <= A.h; v += A.grid) g += T(X(0) - 8, Y(v) + 4, v, "t-small", "end");
+    g += T(X(0) - 8, Y(0) - 8, "mm", "t-small", "end");
+    g += `<circle cx="${X(0)}" cy="${Y(0)}" r="4" style="fill:var(--accent)"/>` + T(X(0) + 8, Y(0) + 16, "anchor (0, 0)", "t-small");
+    g += T(X(A.w / 2), Y(A.h) + 22, "field · c405-arena · x right, y down", "t-group", "middle");
+  }
+  // margin band and zone
+  g += `<rect x="${X(z.x - M)}" y="${Y(z.y - M)}" width="${(z.w + 2 * M) * s}" height="${(z.h + 2 * M) * s}" rx="3" style="fill:var(--margin-wash);stroke:var(--led-wait);stroke-width:1;stroke-dasharray:4 4"/>`;
+  g += `<rect x="${X(z.x)}" y="${Y(z.y)}" width="${z.w * s}" height="${z.h * s}" rx="2" style="fill:var(--zone-wash);stroke:var(--zone);stroke-width:2"/>`;
+  g += T(X(z.x) + 8, Y(z.y) + (big ? 20 : 14), z.name, big ? "t-acc" : "t-small", "start", big ? "" : ' style="fill:var(--accent-text);font-weight:600"');
+  if (big) {
+    g += T(X(z.x) + 8, Y(z.y) + 36, z.owner, "t-small");
+    g += T(X(z.x - M) - 4, Y(z.y - M) - 6, `${M} mm margin`, "t-small", "start", ' style="fill:var(--muted)"');
+  }
+  // paths
+  for (const b of A.bots) {
+    if (b.path) {
+      const d = b.path.map((p, i) => `${i ? "L" : "M"}${X(p[0])} ${Y(p[1])}`).join(" ");
+      const no = b.pathClass === "no";
+      g += `<path d="${d}" style="fill:none;stroke:${no ? "var(--accent)" : "var(--muted)"};stroke-width:1.6;stroke-dasharray:5 5" marker-end="url(#${no ? "ah-acc" : "ah-muted"})"/>`;
+    }
+    if (b.held) {
+      const [p, q] = b.held;
+      g += `<line x1="${X(p[0])}" y1="${Y(p[1])}" x2="${X(q[0])}" y2="${Y(q[1])}" style="stroke:var(--muted);stroke-width:1.4;stroke-dasharray:2 5;opacity:.8" marker-end="url(#ah-muted)"/>`;
+    }
+  }
+  // bots
+  const size = big ? 50 : 26;
+  for (const b of A.bots) {
+    const cx = X(b.x), cy = Y(b.y);
+    if (b.lease !== undefined) {
+      const r = size * 0.85, C = 2 * Math.PI * r;
+      g += `<circle cx="${cx}" cy="${cy}" r="${r}" style="fill:none;stroke:var(--grid);stroke-width:3"/>`;
+      g += `<circle cx="${cx}" cy="${cy}" r="${r}" transform="rotate(-90 ${cx} ${cy})" style="fill:none;stroke:var(--led-ok);stroke-width:3;stroke-dasharray:${C * b.lease} ${C}"/>`;
+    }
+    g += stateBot(cx, cy, size, b.state);
+    if (big) {
+      const off = size * (b.lease !== undefined ? 0.98 : 0.8);
+      const lx = b.left ? cx - off : cx + off, an = b.left ? "end" : "start";
+      g += T(lx, cy - 2, b.label, "t-strong halo", an) + T(lx, cy + 14, b.note, "t-small halo", an);
+    }
+  }
+  // intruder: secure-side position inside, app silent
+  const I = A.intruder, ix = X(I.x), iy = Y(I.y);
+  g += `<circle cx="${ix}" cy="${iy}" r="${big ? 20 : 11}" class="led-blink" style="fill:none;stroke:var(--accent);stroke-width:2;stroke-dasharray:3 3"/>`;
+  g += `<circle cx="${ix}" cy="${iy}" r="${big ? 6 : 4}" style="fill:var(--accent)"/>`;
+  if (big) g += T(ix - 26, iy - 2, I.label, "t-acc halo", "end") + T(ix - 26, iy + 14, I.note, "t-small halo", "end");
+  return g;
+}
+
+function renderArena() {
+  const s = 0.3, ox = 70, oy = 40;
+  let svg = `<svg viewBox="0 0 960 700" style="min-width:760px" role="img" aria-label="Arena map with a restricted pharmacy zone and robots in four states">`;
+  svg += arena(ox, oy, s);
+  // legend column
+  const lx = 720;
+  svg += T(lx, 70, "Robot states", "t-title");
+  Object.values(DATA.states).forEach((st, i) => {
+    const y = 110 + i * 64;
+    svg += `<circle cx="${lx + 18}" cy="${y}" r="17" style="fill:none;stroke:${st.led};stroke-width:2.2"${st.blink ? ' class="led-blink"' : ""}/>` + bot(lx + 18, y, 28, "var(--bot-body)", st.led, st.blink);
+    svg += T(lx + 46, y - 2, st.label, "t-strong") + T(lx + 46, y + 14, st.d, "t-small");
+  });
+  const y2 = 110 + 4 * 64;
+  svg += `<circle cx="${lx + 18}" cy="${y2}" r="12" style="fill:none;stroke:var(--accent);stroke-width:2;stroke-dasharray:3 3"/><circle cx="${lx + 18}" cy="${y2}" r="5" style="fill:var(--accent)"/>`;
+  svg += T(lx + 46, y2 - 2, "Intrusion", "t-strong") + T(lx + 46, y2 + 14, "server-side, from STATUS", "t-small");
+  const y3 = y2 + 52;
+  svg += `<rect x="${lx + 4}" y="${y3 - 10}" width="28" height="20" rx="2" style="fill:var(--zone-wash);stroke:var(--zone);stroke-width:2"/>` + T(lx + 46, y3 - 2, "Restricted zone", "t-strong") + T(lx + 46, y3 + 14, "a plain [areas.pharmacy]", "t-small");
+  const y4 = y3 + 46;
+  svg += `<rect x="${lx + 4}" y="${y4 - 10}" width="28" height="20" rx="2" style="fill:var(--margin-wash);stroke:var(--led-wait);stroke-dasharray:4 4"/>` + T(lx + 46, y4 - 2, "Margin", "t-strong") + T(lx + 46, y4 + 14, "where robots stop and ask", "t-small");
+  svg += `</svg>`;
+  fig("fig1", 1, "The arena", svg, DATA.arena.caption);
+}
+
+/* ---------- framings ---------- */
+function cardHtml(c) {
+  return `<article class="card${c.pick ? " pick" : ""}" style="--st:${c.st}">
+    <div class="card-top"><span class="kicker">${esc(c.key)} · ${esc(c.sub || "")}</span>${c.pick ? chip("Recommended", c.st) : ""}</div>
+    <h3>${esc(c.title)}</h3>
+    <p>${esc(c.p)}</p>
+    <div class="lbl">For</div><ul class="pro">${c.pro.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+    <div class="lbl">Against</div><ul class="con">${c.con.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
+  </article>`;
+}
+function renderFramings() {
+  const f = DATA.framings;
+  document.getElementById("framings-sec").innerHTML = head("Scenario", "Three framings, one pick") +
+    `<p class="lede">${esc(f.intro)}</p><div class="cards">${f.items.map(cardHtml).join("")}</div>` +
+    `<div class="callout"><p><b>${esc(f.rec)}</b></p></div>`;
+}
+
+/* ---------- Figure 2: state machine ---------- */
+function renderFsm() {
+  const F = DATA.fsm;
+  let s = `<svg viewBox="0 0 920 420" style="min-width:720px" role="img" aria-label="Robot zone state machine">`;
+  for (const e of F.edges) {
+    s += `<path d="${e.d}" class="link" marker-end="url(#ah)"/>`;
+    s += T(e.lx, e.ly, e.t, "t-small", e.anchor || "middle");
+    if (e.t2) s += T(e.lx, e.ly + 14, e.t2, "t-small", e.anchor || "middle");
+  }
+  for (const n of F.nodes) {
+    const st = DATA.states[n.st];
+    s += `<rect x="${n.x - 70}" y="${n.y - 28}" width="140" height="56" rx="10" class="node" style="stroke:${st.led};stroke-width:2"/>`;
+    s += `<circle cx="${n.x - 50}" cy="${n.y - 6}" r="6" style="fill:${st.led}"${st.blink ? ' class="led-blink"' : ""}/>`;
+    s += T(n.x - 38, n.y - 1, n.label, "t-mono-b");
+    s += T(n.x, n.y + 18, n.sub, "t-small", "middle");
+  }
+  s += `</svg>`;
+  fig("fig2", 2, "Robot zone states", s, F.caption);
+}
+
+/* ---------- Figure 3: sequence ---------- */
+function renderSeq() {
+  const S = DATA.seq, xs = [90, 330, 600, 850], top = 92, row = 50;
+  const H = top + S.steps.length * row + 30;
+  let s = `<svg viewBox="0 0 940 ${H}" style="min-width:760px" role="img" aria-label="Message sequence between mission script, robot, zone gate and zone owner">`;
+  // server group around V and W
+  s += `<rect x="${xs[2] - 112}" y="6" width="${940 - 6 - (xs[2] - 112)}" height="${H - 12}" rx="10" class="group"/>` + T(930, H - 16, "deploy server", "t-group", "end");
+  S.actors.forEach((a, i) => {
+    if (i === 1) s += bot(xs[i], 40, 40, "var(--bot-body)", "var(--led-wait)", true);
+    else s += `<rect x="${xs[i] - 22}" y="22" width="44" height="34" rx="5" class="node"/>` + `<circle cx="${xs[i] + 12}" cy="32" r="2.4" style="fill:var(--s-Running)"/>`;
+    s += T(xs[i], 74, a.name, "t-title", "middle") + T(xs[i], 88, a.sub, i === 1 || i === 2 || i === 3 ? "t-acc" : "t-small", "middle");
+    s += `<line x1="${xs[i]}" y1="${top + 4}" x2="${xs[i]}" y2="${H - 14}" class="lifeline"/>`;
+  });
+  S.steps.forEach((st, i) => {
+    const y = top + 30 + i * row;
+    if (st.k === "msg") {
+      const x1 = xs[st.from], x2 = xs[st.to], dir = x2 > x1 ? 1 : -1;
+      const color = st.evict ? "var(--accent)" : st.up ? "var(--accent)" : (st.from === 2 && st.to === 1) ? "var(--s-Bootloader)" : "var(--text)";
+      const mk = st.evict || st.up ? "ah-acc" : (st.from === 2 && st.to === 1) ? "ah-blue" : "ah";
+      s += `<line x1="${x1 + dir * 4}" y1="${y}" x2="${x2 - dir * 4}" y2="${y}" style="stroke:${color};stroke-width:1.8" marker-end="url(#${mk})"/>`;
+      const mid = (x1 + x2) / 2;
+      s += T(mid, y - 7, st.t, "t-mono", "middle");
+      s += T(mid, y + 15, st.s, "t-small", "middle");
+    } else {
+      const x = xs[st.at], w = 250;
+      const c = st.trigger ? "var(--led-wait)" : st.ok ? "var(--led-ok)" : st.no ? "var(--led-no)" : "var(--grid)";
+      const bx = Math.min(Math.max(x - w / 2, 8), 940 - w - 8);
+      s += `<rect x="${bx}" y="${y - 19}" width="${w}" height="38" rx="6" style="fill:var(--elevated);stroke:${c};stroke-width:${st.trigger ? 2.2 : 1.4}"/>`;
+      s += T(bx + w / 2, y - 3, st.t, st.trigger ? "t-strong" : "t-strong", "middle");
+      s += T(bx + w / 2, y + 12, st.s, "t-small", "middle");
+    }
+  });
+  s += `</svg>`;
+  fig("fig3", 3, "Message sequence", s, S.caption);
+}
+
+/* ---------- Figure 4: enforcement ---------- */
+function renderEnforcement() {
+  const E = DATA.enforcement;
+  const cards = E.options.map(o => cardHtml({ ...o, sub: o.pick ? "chosen" : "option" })).join("");
+  const box = (c, cls) => `<div class="callout ${cls}"><h3>${esc(c.title)}</h3><ul>${c.items.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  fig("fig4", 4, "Enforcement design", `<div class="cards">${cards}</div>`, E.caption, false);
+  document.getElementById("fig4").innerHTML += `<div class="two">${box(E.proves, "ok")}${box(E.limits, "no")}</div>`;
+}
+
+/* ---------- findings ---------- */
+function renderFindings() {
+  let n = 0;
+  document.getElementById("findings-sec").innerHTML = head("Feasibility", "What the sources say") +
+    `<p class="lede">Read-only investigation of swarmit 0.12.0, pydotbot 0.34.0, DotBot-firmware, DotBot-libs, the site packs and lakers. Each answer carries its file and line refs.</p>` +
+    `<div class="findings">${DATA.findings.map(f => `<article class="finding">
+      <span class="qn">Q${++n}</span>
+      <div style="display:grid;gap:8px;min-width:0">
+        <div class="q"><span class="verdict" style="border-color:${f.vc};color:${f.vc}">${esc(f.verdict)}</span>${esc(f.q)}</div>
+        <div class="a">${f.a}</div>
+        ${f.bullets.length ? `<ul>${f.bullets.map(b => `<li>${b}</li>`).join("")}</ul>` : ""}
+        <div class="refs">${f.refs.map(r => `<span>${esc(r)}</span>`).join("")}</div>
+      </div></article>`).join("")}</div>`;
+}
+
+/* ---------- Figure 5: build plan ---------- */
+function renderBuild() {
+  const B = DATA.build, X0 = 300, X1 = 900, k = (X1 - X0) / B.hours, x = h => X0 + h * k, RH = 30, top = 86;
+  const H = top + B.steps.length * RH + 60;
+  let s = `<svg viewBox="0 0 920 ${H}" style="min-width:720px" role="img" aria-label="Build steps on a timeline in hours">`;
+  // day bands
+  for (let d = 0; d * B.day < B.hours; d++) {
+    const a = d * B.day, b = Math.min((d + 1) * B.day, B.hours);
+    if (d % 2 === 1) s += `<rect x="${x(a)}" y="${top - 8}" width="${(b - a) * k}" height="${B.steps.length * RH + 8}" style="fill:var(--elevated)"/>`;
+    s += T((x(a) + x(b)) / 2, top - 62, `day ${d + 1}`, "t-group", "middle");
+  }
+  for (let h = 0; h <= B.hours; h += 2) {
+    s += `<line x1="${x(h)}" y1="${top - 8}" x2="${x(h)}" y2="${top + B.steps.length * RH}" class="gridline"/>`;
+    s += T(x(h), top + B.steps.length * RH + 18, h, "t-small", "middle");
+  }
+  s += T(X1, top + B.steps.length * RH + 36, "hours (focused work, two lanes in parallel)", "t-small", "end");
+  Object.values(B.lanes).forEach((l, i) => {
+    const lx = i * 74, ly = top + B.steps.length * RH + 30;
+    s += `<rect x="${lx}" y="${ly - 9}" width="12" height="12" rx="2" style="fill:${l.color}"/>` + T(lx + 18, ly + 1, l.label, "t-small");
+  });
+  // milestones
+  for (const [mi, m] of B.milestones.entries()) {
+    const my = top - 16 - (mi % 2) * 16;
+    s += `<line x1="${x(m.at)}" y1="${my - 8}" x2="${x(m.at)}" y2="${top + B.steps.length * RH}" style="stroke:var(--accent);stroke-width:1.5;stroke-dasharray:4 3"/>`;
+    const late = x(m.at) > 780;
+    s += T(late ? x(m.at) - 4 : x(m.at) + 4, my, m.t, "t-acc", late ? "end" : "start");
+  }
+  // rows
+  B.steps.forEach((st, i) => {
+    const y = top + i * RH, lane = B.lanes[st.lane];
+    s += T(0, y + 19, `${st.n}. ${st.title}`, "t-strong");
+    s += `<rect x="${x(st.start)}" y="${y + 4}" width="${st.h * k - 2}" height="${RH - 8}" rx="3" style="fill:${lane.color}"/>`;
+    s += T(x(st.start) + 6, y + 19.5, `~${st.h} h`, "t-onbar");
+  });
+  s += `</svg>`;
+  fig("fig5", 5, "Build steps", s, B.caption);
+  const cards = B.steps.map(st => {
+    const lane = B.lanes[st.lane];
+    return `<article class="step" style="--st:${lane.color}">
+      <div class="top"><span class="n">Step ${st.n} · ${esc(lane.label)}</span><span class="eff">~${st.h} h</span></div>
+      <h3>${esc(st.title)}</h3><p>${st.p}</p>
+      <div class="done-when"><b>Done when</b> ${esc(st.done)}</div></article>`;
+  }).join("");
+  const total = B.steps.reduce((a, st) => a + st.h, 0);
+  document.getElementById("fig5").innerHTML += `<p class="lede">In order, with rough effort. Total about <b>${total} focused hours</b>.</p><div class="steps">${cards}</div>`;
+}
+
+/* ---------- risks ---------- */
+function renderRisks() {
+  document.getElementById("risks-sec").innerHTML = head("Risks", "What could go wrong") +
+    `<div class="risks">${DATA.risks.map(r => `<div class="risk"><span class="lv" style="color:${r.c}">${esc(r.lv)}</span><span class="rt">${esc(r.t)}</span><span class="rm">${esc(r.m)}</span></div>`).join("")}</div>`;
+}
+
+/* ---------- Figure 6: web map mode ---------- */
+function renderWeb() {
+  const W = DATA.web;
+  let s = `<svg viewBox="0 0 960 470" style="min-width:760px" role="img" aria-label="Mock of the live page in map mode">`;
+  s += `<rect x="1" y="1" width="958" height="468" rx="10" style="fill:var(--canvas);stroke:var(--grid)"/>`;
+  s += `<rect x="1" y="1" width="958" height="34" rx="10" style="fill:var(--elevated)"/>`;
+  [20, 38, 56].forEach(cx => s += `<circle cx="${cx}" cy="18" r="5" style="fill:var(--grid)"/>`);
+  s += `<rect x="300" y="8" width="360" height="20" rx="10" style="fill:var(--surface)"/>` + T(480, 22, "dotbot-lake live page · map", "t-small", "middle");
+  // toggle
+  s += `<rect x="20" y="48" width="120" height="24" rx="12" style="fill:var(--surface);stroke:var(--grid)"/><rect x="80" y="50" width="58" height="20" rx="10" style="fill:var(--text)"/>`;
+  s += T(50, 64, "grid", "t-small", "middle") + T(109, 64, "map", "t-small", "middle", ' style="fill:var(--surface);font-weight:600"');
+  // map
+  s += `<rect x="20" y="84" width="400" height="372" rx="8" class="node"/>`;
+  s += arena(48, 100, 0.17, { small: true });
+  // right panel: zone card
+  const px = 440;
+  s += `<rect x="${px}" y="84" width="500" height="92" rx="8" class="node"/>`;
+  s += T(px + 16, 110, "pharmacy", "t-acc") + T(px + 96, 110, "owner W · lease 30 s · 1 inside · 1 waiting", "t-small");
+  const robots = [["35DD..5B", "ok", "inside, 22 s"], ["9B10..E4", "wait", "handshake"], ["A1F0..2C", "no", "refused"], ["7C3E..90", "no", "intrusion"]];
+  robots.forEach((r, i) => {
+    const cx = px + 26 + i * 122, st = DATA.states[r[1]];
+    s += `<circle cx="${cx}" cy="142" r="7" style="fill:${st.led}"${st.blink ? ' class="led-blink"' : ""}/>`;
+    s += T(cx + 12, 140, r[0], "t-mono") + T(cx + 12, 156, r[2], "t-small");
+  });
+  // event log
+  s += `<rect x="${px}" y="188" width="500" height="268" rx="8" class="node"/>`;
+  s += T(px + 16, 212, "Events", "t-title");
+  W.log.forEach((l, i) => {
+    const y = 240 + i * 34;
+    const c = l[2].includes("fail") || l[2].includes("intrusion") ? "var(--accent-text)" : l[2] === "zone_ok" ? "var(--s-Running)" : "var(--text)";
+    s += T(px + 16, y, l[0], "t-small") + T(px + 78, y, l[1], "t-mono") + T(px + 170, y, l[2], "t-mono", "start", ` style="fill:${c};font-weight:600"`);
+    s += T(px + 290, y, l[3], "t-small");
+  });
+  s += `</svg>`;
+  fig("fig6", 6, "Web frontend, map mode", s, W.caption);
+  document.getElementById("fig6").innerHTML += `<div class="table-box"><table class="schema"><thead><tr><th>ev / topic</th><th>keys</th><th>meaning</th></tr></thead><tbody>${W.schema.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join("")}</tbody></table></div><p class="lede">${esc(W.schemaNote)}</p>`;
+}
+
+/* ---------- questions ---------- */
+function renderQuestions() {
+  document.getElementById("questions-sec").innerHTML = head("For Geo", "Open choices") +
+    `<div class="questions">${DATA.questions.map(q => `<div class="question"><div class="qq">${esc(q.q)}</div><div>${esc(q.opts)}</div><div class="rec">${q.rec}</div></div>`).join("")}</div>`;
+}
+
+renderHeader(); renderDecisions(); renderArena(); renderFramings(); renderFsm(); renderSeq(); renderEnforcement();
+renderFindings(); renderBuild(); renderRisks(); renderWeb(); renderQuestions();
+document.getElementById("ftr").textContent = DATA.footer;
+</script>
