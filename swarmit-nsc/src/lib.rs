@@ -60,10 +60,27 @@ pub fn send_data(data: &[u8]) {
     unsafe { swarmit_send_data_packet(data.as_ptr(), data.len() as u8) }
 }
 
-/// Uplink a raw mari frame (max 255 bytes).
+/// Uplink `data` as the whole mari payload, with no swarmit header. While the
+/// app runs, the network core sends it with `next_proto = DOTBOT_APP` (0x11).
+/// Keep it within 234 bytes (a 255-byte radio frame minus the 21-byte mari
+/// header). Dropped silently when the node has not joined a gateway.
 #[inline]
 pub fn send_raw(data: &[u8]) {
     unsafe { swarmit_send_raw_data(data.as_ptr(), data.len() as u8) }
+}
+
+/// Deliver a pending downlink frame, if any, to `cb`.
+///
+/// Call this from the app's `IPC_IRQHandler` (IRQ 42 on the nRF5340 app core),
+/// which the bootloader retargets to the non-secure world before it starts the
+/// app. The secure side checks and clears the RADIO_RX IPC event, then calls
+/// `cb(ptr, len)` on the mari payload the network core staged in shared RAM
+/// (frames addressed to this node or broadcast, whose first byte is not a
+/// swarmit control type). `cb` runs in handler mode: copy the bytes out and
+/// return; do not call the log or position veneers from it (they take a mutex).
+#[inline]
+pub fn ipc_isr(cb: IpcCallback) {
+    unsafe { swarmit_ipc_isr(cb) }
 }
 
 /// Max length the secure side accepts in [`log_data`] (`INT8_MAX`).
