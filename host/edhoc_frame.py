@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""EDHOC Responder logic for the robot handshake, independent of the transport.
+
+Frame layout, both directions (keep in sync with lakers-initiator/src/frame.rs):
+
+    +------+------+---------+---------------------------+
+    | 0xED | kind | session | EDHOC message (or error)  |
+    +------+------+---------+---------------------------+
+
+kind: 1..4 = message_1..message_4, 0x0F = error (one code byte, then optional
+ASCII). The robot picks `session` for each handshake attempt; the host echoes it.
+
+`ResponderSessions.handle()` takes one uplink frame from one robot and returns
+the frame to send back (or None). It is idempotent for retransmissions: a
+repeated message_1 or message_3 gets the cached message_2 or message_4 again,
+so a lost downlink costs one robot timeout, not the handshake.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+import lakers
+
+MAGIC = 0xED
+HEADER_LEN = 3
+KIND_M1, KIND_M2, KIND_M3, KIND_M4 = 1, 2, 3, 4
+KIND_ERROR = 0x0F
+
+# Error codes in a KIND_ERROR frame. Host -> robot:
+ERR_MESSAGE_1 = 1  # host could not process message_1
+ERR_MESSAGE_3 = 3  # host could not process or verify message_3
+# Robot -> host:
+ERR_ROBOT = {2: "robot rejected message_2", 4: "robot rejected message_4"}
+
+# Max mari payload: a 255-byte radio frame minus the 21-byte mari header.
+MAX_FRAME = 234
+
+# RFC 9528 / RFC 9529-style test credentials, the same as the robot's
+# (lakers-selftest and lakers-initiator). Keys are identified by reference (kid).
+CRED_I = bytes.fromhex(
+    "A2027734322D35302D33312D46462D45462D33372D33322D333908A101A5010202412B2001"
+    "215820AC75E9ECE3E50BFC8ED60399889522405C47BF16DF96660A41298CB4307F7EB62258"
+    "206E5DE611388A4B8A8211334AC7D37ECB52A387D257E6DB3C2A93DF21FF3AFFC8"
+)
+I = bytes.fromhex("fb13adeb6518cee5f88417660841142e830a81fe334380a953406a1305e8706b")
+CRED_R = bytes.fromhex(
+    "A2026008A101A5010202410A2001215820BBC34960526EA4D32E940CAD2A234148DDC21791"
+    "A12AFBCBAC93622046DD44F02258204519E257236B2A0CE2023F0931F1F386CA7AFDA64FCD"
+    "E0108C224C51EABF6072"
+)
+R = bytes.fromhex("72cc4761dbd4c78f758931aa589d348d1ef874a7e303ede2f140dcf3e6aa4aac")
+
+
+def encode(kind: int, session: int, payload: bytes = b"") -> bytes:
+    frame = bytes([MAGIC, kind, session & 0xFF]) + bytes(payload)
+    if len(frame) > MAX_FRAME:
+        raise ValueError(f"frame of {len(frame)} B exceeds {MAX_FRAME} B")
+    return frame
+
+
+def decode(frame: bytes) -> tuple[int, int, bytes] | None:
+    """(kind, session, payload), or None when the frame is not ours."""
+    if len(frame) < HEADER_LEN or frame[0] != MAGIC:
+        return None
+    return frame[1], frame[2], bytes(frame[HEADER_LEN:])
+
+
+def key_id(secret: bytes, salt: bytes) -> str:
+    """First 4 bytes of SHA-256(master secret || master salt), as the robot logs it."""
+    return hashlib.sha256(bytes(secret) + bytes(salt)).digest()[:4].hex()
+
+
+@dataclass
+class Result:
+    """A completed handshake, as the host saw it."""
+
+    src: int
+    session: int
+    sizes: tuple[int, int, int, int]
+    m1_to_m3_ms: float  # first message_1 received -> message_3 received
+    host_cpu_ms: float  # time spent in lakers on the host
+    dup_m1: int
+    dup_m3: int
+    prk_out: bytes
+    secret: bytes
+    salt: bytes
+
+    @property
+    def key_id(self) -> str:
+        return key_id(self.secret, self.salt)
+
+
+@dataclass
+class _Session:
+    responder: object
+    message_1: bytes
+    message_2: bytes
+    t_m1: float
+    cpu: float
+    dup_m1: int = 0
+    message_3: bytes | None = None
+    message_4: bytes | None = None
+    dup_m3: int = 0
+
+
+@dataclass
+class ResponderSessions:
+    """One lakers-python Responder per (robot address, session)."""
+
+    log: Callable[[str], None] = print
+    on_result: Callable[[Result], None] | None = None
+    clock: Callable[[], float] = time.monotonic
+    sessions: dict[tuple[int, int], _Session] = field(default_factory=dict)
+
+    def handle(self, src: int, frame: bytes) -> bytes | None:
+        decoded = decode(frame)
+        if decoded is None:
+            return None
+        kind, session, payload = decoded
+        tag = f"{src:016X} s={session:02X}"
+        if kind == KIND_M1:
+            return self._message_1(src, session, payload, tag)
+        if kind == KIND_M3:
+            return self._message_3(src, session, payload, tag)
+        if kind == KIND_ERROR:
+            code = payload[0] if payload else 0
+            self.log(f"{tag}: {ERR_ROBOT.get(code, f'robot error {code}')}")
+            self.sessions.pop((src, session), None)
+            return None
+        self.log(f"{tag}: ignoring frame kind {kind}")
+        return None
+
+    def _message_1(self, src: int, session: int, m1: bytes, tag: str) -> bytes:
+        key = (src, session)
+        known = self.sessions.get(key)
+        if known is not None and known.message_1 == m1:
+            known.dup_m1 += 1
+            self.log(f"{tag}: message_1 again (#{known.dup_m1 + 1}), resending message_2")
+            return encode(KIND_M2, session, known.message_2)
+        # Keep only the latest session per robot.
+        for old in [k for k in self.sessions if k[0] == src]:
+            del self.sessions[old]
+        t_m1 = self.clock()
+        c0 = time.perf_counter()
+        try:
+            responder = lakers.EdhocResponder(r=R, cred_r=CRED_R)
+            _c_i, _ead_1 = responder.process_message_1(m1)
+            m2 = responder.prepare_message_2(lakers.CredentialTransfer.ByReference, None)
+        except Exception as exc:  # lakers raises ValueError("EDHOCError::...")
+            self.log(f"{tag}: message_1 rejected: {exc}")
+            return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_1]))
+        cpu = time.perf_counter() - c0
+        self.sessions[key] = _Session(responder, bytes(m1), bytes(m2), t_m1, cpu)
+        self.log(f"{tag}: message_1 ({len(m1)} B) -> message_2 ({len(m2)} B)")
+        return encode(KIND_M2, session, m2)
+
+    def _message_3(self, src: int, session: int, m3: bytes, tag: str) -> bytes | None:
+        sess = self.sessions.get((src, session))
+        if sess is None:
+            self.log(f"{tag}: message_3 for an unknown session, ignored")
+            return None
+        if sess.message_4 is not None:
+            if sess.message_3 == m3:
+                sess.dup_m3 += 1
+                self.log(f"{tag}: message_3 again (#{sess.dup_m3 + 1}), resending message_4")
+                return encode(KIND_M4, session, sess.message_4)
+            self.log(f"{tag}: a different message_3 after completion, ignored")
+            return None
+        t_m3 = self.clock()
+        c0 = time.perf_counter()
+        try:
+            id_cred_i, _ead_3 = sess.responder.parse_message_3(m3)
+            valid_cred_i = lakers.credential_check_or_fetch(id_cred_i, CRED_I)
+            prk_out = sess.responder.verify_message_3(valid_cred_i)
+            m4 = sess.responder.prepare_message_4()
+            secret = sess.responder.edhoc_exporter(0, [], 16)
+            salt = sess.responder.edhoc_exporter(1, [], 8)
+        except Exception as exc:
+            self.log(f"{tag}: message_3 rejected: {exc}")
+            del self.sessions[(src, session)]
+            return encode(KIND_ERROR, session, bytes([ERR_MESSAGE_3]))
+        sess.cpu += time.perf_counter() - c0
+        sess.message_3 = bytes(m3)
+        sess.message_4 = bytes(m4)
+        result = Result(
+            src=src,
+            session=session,
+            sizes=(len(sess.message_1), len(sess.message_2), len(m3), len(m4)),
+            m1_to_m3_ms=(t_m3 - sess.t_m1) * 1000,
+            host_cpu_ms=sess.cpu * 1000,
+            dup_m1=sess.dup_m1,
+            dup_m3=sess.dup_m3,
+            prk_out=bytes(prk_out),
+            secret=bytes(secret),
+            salt=bytes(salt),
+        )
+        if self.on_result is not None:
+            self.on_result(result)
+        return encode(KIND_M4, session, m4)

@@ -5,3 +5,4 @@
 # local swarm config: copy dotbot.toml.example to dotbot.toml
 /dotbot.toml
 /dotbot.local.toml
+__pycache__/
