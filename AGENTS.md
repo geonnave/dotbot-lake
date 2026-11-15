@@ -144,7 +144,7 @@ Refs are to the swarmit 0.12.0 tree and the installed Python packages.
   message_4; log the result. message_4 is kept: it is the host's key confirmation and
   the only acknowledgement of message_3. LED (plain GPIO on the RGB pins P0.22 red,
   P0.23 green, P1.05 blue, which the bootloader leaves non-secure): off while not
-  joined, blue idle before the first handshake, yellow running, then green OK or red
+  joined, blue idle before the first handshake, purple running (red + blue; yellow until 6f33195), then green OK or red
   failed, held until the next trigger.
 - Triggers: `edhoc_frame.Triggers` turns a page command (`dotbot-lake/<swarm>/cmd`,
   `{"cmd": "handshake", "target": "<dev>" | "all"}`) into trigger frames: unicast, or
@@ -182,9 +182,19 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   JSON object per step: m1..m4, resend, ok, fail, plus robot_ok / robot_resend / robot_fail parsed from
   the robots' swarmit log lines, which the responder also reads), `.../last` (retained, last finished
   handshake) and `.../responder` (retained, `{"online": ...}`, the LWT sets it false). `<swarm>` is
-  swarm_id in lower case. `events.clean()` keeps a closed list of keys; never add the PRK_out, the OSCORE
-  master secret or the salt, and keep `key` at 4 bytes. `x`, `y` (LH2 metres) are allowed for the map.
-- Secrets are printed only with `-v`.
+  swarm_id in lower case. `events.clean()` keeps a closed list of keys and keeps `key` at 4 bytes. `x`, `y`
+  (LH2 metres) are allowed for the map.
+- Every message event carries its whole frame, header included: `frame` (hex) and `dir` (`up` robot to
+  host, `down` host to robot), on m1..m4, trigger, and a fail that sent or got an error frame; a `resend`
+  carries the repeated frame and the cached `reply`. The page decodes them (a small CBOR decoder in
+  `app.js`) for the Sequence view. `.../seq/<dev>` (retained) holds every event of the robot's last
+  handshake, so a page opened later can draw it (`events.Sequences`).
+- **Secrets, one switch.** `responder.py --publish-secrets` (server: `PUBLISH_SECRETS=1` in `worker.env`,
+  read by `server/start`) adds `prk_out`, `oscore_secret` and `oscore_salt` to the `ok` event. Both
+  `ResponderSessions(publish_secrets=)` and `clean(secrets=)` gate them, so without the flag they never
+  leave the host. **On for the demo deployment only because every key is public demo material** (the
+  RFC 9529-style CRED_R key, robot keys from `DEMO_MASTER`). Turn it off (remove `PUBLISH_SECRETS`) before
+  any real key is used, for example ELA with a real W. Without `--publish`, secrets are printed only with `-v`.
 - The responder also reads `.../cmd` (Run commands, above), publishes `trigger` and the robots'
   `robot_trigger` / `robot_id` lines as events, retains `.../last/<dev>` (every robot's last result,
   for a page that opens later) and `.../robots` (the robots it knows: in the gateway's node list or
@@ -192,9 +202,9 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
 - Credentials for a robot come from `responder_credentials(src, id_cred_i)` in `edhoc_frame.py`, which
   resolves the per-device identity (`host/identity.py`, next section). The `ok` event, and a `fail` at
   message_3, carry the identity: `kid`, `pk` (4-byte public key fingerprint) and `bind` (`ok` = kid equals
-  the radio address, `mismatch`, `off` with `--no-bind`, `legacy` for the shared test credential).
-- Backend flags go in `RESPONDER_ARGS` in `worker.env` on the server (for example `--legacy-cred` while
-  robots still run a pre-identity image), then `sudo systemctl restart app-worker@dotbot-lake`.
+  the radio address, `mismatch`, `off` with `--no-bind`, `unknown` for any other ID_CRED_I, rejected).
+- Backend flags go in `RESPONDER_ARGS` in `worker.env` on the server (for example `-d <robot address>`),
+  then `sudo systemctl restart app-worker@dotbot-lake`.
 - `responder.py` runs without pydotbot when `--conn`, `--swarm-id` and `DOTBOT_MQTT_USER` /
   `DOTBOT_MQTT_PASS` are given (the server has no pydotbot: it pulls pygame, which has no aarch64 wheel
   for the server's Python 3.14). `server/requirements.txt` pins what it needs instead.
@@ -210,6 +220,12 @@ rust-objdump -d --no-show-raw-insn target/thumbv8m.main-none-eabihf/release/lake
   PyDotBot console-web `BotGlyph.tsx` (board level) with the dotbot-v3 record from PyDotBot
   `dotbot/robots.py`; colours follow its `tokens.css`. Layout: `gridLayout` (fallback, tuned for 1 to 5
   robots) and `mapLayout` (by `x`, `y`; the Map button is enabled once a robot reports a position).
+- Views: "Swarm" (the stage) and "Sequence" (`renderSeqView`: one robot's latest handshake as two
+  lifelines with every frame decoded by EDHOC field, resends marked, then the derived values). The
+  URL hash keeps the view and robot (`#sequence-<16 hex digits>`); without a robot it opens on the one
+  of the most recent handshake and pins it. A robot's details sheet stays a summary plus a link to it.
+  Live arrows are spaced `seqStepMs` apart so m1 and m2 (2 ms apart on the host) read in order.
+  Replay demo uses `APP.demo.sample` (one recorded lakers-python handshake), labelled DEMO.
 - Test the page: `python3 web/build.py --out /tmp/site`, serve it, open `?demo=1` (no broker needed), at
   360 and 390 px and desktop.
 
@@ -249,9 +265,9 @@ address it comes from.
   equal, and the host answers with `bind=ok`. `--no-bind` skips the check (debug).
 - **Measured** (15 Nov 2026, 2 robots): identity derived at boot in 96 ms on both;
   message_3 28 B; pk `54f06044` and `76f1fc95`.
-- **Legacy.** The shared test CRED_I (kid `0x2B`) is accepted only with
-  `host/responder.py --legacy-cred`, so a robot still running the main-branch
-  `lakers-initiator` (before the identity) can be answered. It is not bound to an address.
+- **No legacy credential.** The shared test CRED_I (kid `0x2B`) of pre-identity images is
+  rejected (the `--legacy-cred` transition flag was removed on 15 Nov 2026, once every robot
+  ran the per-device image).
 - **Cross-check.** `device-identity` has known-answer tests (public key x for three
   device ids, the full CCS of one); `host/test_offline.py` asserts the same values
   from `host/identity.py`. Run the Rust side on the host:
@@ -290,8 +306,7 @@ dotbot device flash swarmit-sandbox --probe 77  # each DotBot v3
 
 - Phase 2 works on hardware (15 Nov 2026, robot 35DDE85B43ECA461, responder on the deploy server).
 - Per-device identity and Run-triggered handshakes work on hardware (15 Nov 2026, robots
-  35DDE85B43ECA461 and 58C2998D93247C0C). The backend still runs with `--legacy-cred` for robots on
-  an older image; drop it from `RESPONDER_ARGS` once none is left.
+  35DDE85B43ECA461 and 58C2998D93247C0C, later 4E28D141EC178D1B too).
 - Robot positions on the live page.
 
 ## Rules

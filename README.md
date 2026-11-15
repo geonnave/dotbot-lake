@@ -91,7 +91,7 @@ when no reply comes within 3 s (up to 4 sends), and the host answers a resent me
 with the reply it already computed. The robot runs a handshake only when asked: it
 waits idle (LED blue) until the host sends it a trigger frame, which happens when
 someone presses "Run handshake" or "Run all" on the live page (or with
-`host/responder.py --auto SECONDS`). Its LED is yellow during the handshake, then
+`host/responder.py --auto SECONDS`). Its LED is purple during the handshake, then
 green on success or red on failure until the next one.
 
 ```sh
@@ -133,13 +133,12 @@ logs one line at boot:
 identity: kid=35DDE85B43ECA461 pk=54f06044 derived in <ms>ms
 ```
 
-`host/responder.py --legacy-cred` also accepts the old shared test credential, for a
-robot still running a build without per-device identity.
+The old shared test credential (images from before the per-device identity) is rejected.
 
 ## Live page and server backend
 
 https://dotbot-lake.fedrecheski.com shows the swarm live: one DotBot drawing per robot seen, its LED colour
-(off, yellow during a handshake, green on OK, red on failure), messages 1 to 4 travelling between the robot
+(off, blue idle, purple during a handshake, green on OK, red on failure), messages 1 to 4 travelling between the robot
 and the server with their sizes, swarm stats, and per-robot details (time, robot and host cpu, key
 fingerprint, resends, identity, history). The robots wait idle until someone presses "Run handshake" (in a
 robot's details) or "Run all"; the buttons are open to every visitor and the server rate-limits them. "Replay
@@ -164,8 +163,29 @@ python host/responder.py --publish                  # conn and swarm_id from dot
 ssh geo@2.31.170.181 'sudo systemctl start app-worker@dotbot-lake'   # afterwards, back to the server
 ```
 
-`--publish` sends only the robot address, session, message sizes, timings and the 4-byte key fingerprint
-(`host/events.py`), never the derived secrets; `-v` prints those locally.
+`--publish` sends the robot address, session, message sizes, timings, the 4-byte key fingerprint and the
+raw frames of every message (`host/events.py`). The derived secrets go out only with `--publish-secrets`;
+`-v` prints them locally.
+
+### Sequence view
+
+The page's "Swarm | Sequence" switch replaces the swarm with a sequence diagram of one robot's latest
+LAKE handshake, live: two lifelines (the robot, U / Initiator, and the server, Responder), one arrow per
+frame as it travels, with its relative time and every byte in hex, grouped by EDHOC field after CBOR
+decoding (the frame header `[0xED, kind, session]`; message_1 METHOD, SUITES_I, G_X, C_I and EAD_1 if
+present; message_2 G_Y and CIPHERTEXT_2; CIPHERTEXT_3; CIPHERTEXT_4). Resends are marked, robot log lines
+appear on the robot's side, and the result block shows PRK_out, the OSCORE master secret and salt, the
+key fingerprint, kid, pk and the timings. A robot picker switches robots; the URL keeps the choice
+(`#sequence-35DDE85B43ECA461`), so a link opens straight on it. Replay demo shows it too, with one recorded
+sample handshake, labelled DEMO.
+
+**About publishing the secrets.** The demo deployment runs with `PUBLISH_SECRETS=1` in the backend's
+`worker.env` (`--publish-secrets`), so anyone with the page sees PRK_out and the OSCORE master secret and
+salt of every handshake. That is acceptable only because the keys are demo grade: the responder uses the
+public RFC 9529-style test key, and every robot key derives from a constant in this repository, so anyone
+could compute these values anyway. Once real keys are used (for example ELA with a real W), the view must
+stop exposing secrets: remove `PUBLISH_SECRETS` from `worker.env` and restart the backend. The raw messages
+can stay; they travel over the radio in clear.
 
 ## Next steps
 
