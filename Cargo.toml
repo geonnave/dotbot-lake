@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["swarmit-nsc", "lakers-selftest"]
+members = ["swarmit-nsc", "lakers-selftest", "lakers-initiator"]
 # `lakers` is a git submodule with its own cargo workspace; the crates above
 # depend on it by path. Exclude it so this workspace does not claim its members.
 exclude = ["lakers"]

@@ -451,6 +451,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lakers-initiator"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "hexlit",
+ "lakers",
+ "lakers-crypto-rustcrypto",
+ "panic-halt",
+ "rand_chacha",
+ "swarmit-nsc",
+]
+
+[[package]]
 name = "lakers-selftest"
 version = "0.1.0"
 dependencies = [

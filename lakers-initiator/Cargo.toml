@@ -1,0 +1,23 @@
+[package]
+name = "lakers-initiator"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "EDHOC initiator in the swarmit sandbox on a DotBot, talking to a host responder over mari"
+
+[dependencies]
+cortex-m = { workspace = true }
+# `device`: this crate supplies its own __INTERRUPTS table (src/vectors.rs) so
+# IPC_IRQHandler can receive downlink frames. Build with `-p lakers-initiator`
+# only (scripts/build.sh does): a workspace-wide build would push this feature
+# onto lakers-selftest, which has no interrupt table.
+cortex-m-rt = { workspace = true, features = ["device"] }
+panic-halt = "1.0"
+swarmit-nsc = { path = "../swarmit-nsc" }
+
+# Same lakers setup as lakers-selftest (see its Cargo.toml for the reasons).
+lakers = { path = "../lakers/lib", default-features = false }
+lakers-crypto-rustcrypto = { path = "../lakers/crypto/lakers-crypto-rustcrypto" }
+rand_chacha = { version = "0.3", default-features = false }
+
+hexlit = "0.5.3"
