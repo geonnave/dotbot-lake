@@ -1,3 +1,7 @@
-# The backend on the deploy server (app-worker@dotbot-lake): the same packages as the Mac's .venv.
-pydotbot==0.34.0
+# The backend on the deploy server (app-worker@dotbot-lake). No pydotbot: it pulls desktop packages
+# (pygame, pynput) with no aarch64 wheel for the server's Python, and responder.py needs only these.
 lakers-python==0.6.2
+swarmit==0.12.0
+marilib-pkg==0.11.0
+pydotbot-utils==0.3.0
+paho-mqtt==2.2.0

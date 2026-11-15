@@ -34,8 +34,11 @@ from edhoc_frame import MAGIC, Result, ResponderSessions  # noqa: E402
 
 def resolve_connection(conn_flag: str | None, swarm_flag: str | None):
     """(conn, swarm_id, username, password), resolved like `dotbot swarm`."""
-    from dotbot.config import load_discovered, resolve_source
-    from dotbot.mqtt_tls import broker_credentials
+    try:
+        from dotbot.config import load_discovered, resolve_source
+        from dotbot.mqtt_tls import broker_credentials
+    except ImportError:
+        return resolve_without_pydotbot(conn_flag, swarm_flag)
 
     config = load_discovered()
     site = None
@@ -59,6 +62,26 @@ def resolve_connection(conn_flag: str | None, swarm_flag: str | None):
         print(f"warning: {credentials.withheld}", file=sys.stderr)
     print(f"conn {conn.value} ({conn.source}), swarm {swarm.value} ({swarm.source})")
     return conn.value, swarm.value, credentials.username, credentials.password
+
+
+def resolve_without_pydotbot(conn: str | None, swarm_id: str | None):
+    """The server backend has no pydotbot (server/requirements.txt): flags and the
+    DOTBOT_MQTT_USER / DOTBOT_MQTT_PASS variables only, and a login only over mqtts."""
+    if not conn or not swarm_id:
+        sys.exit("without pydotbot, pass --conn and --swarm-id")
+    user, password = os.environ.get("DOTBOT_MQTT_USER"), os.environ.get("DOTBOT_MQTT_PASS")
+    if user is not None and not conn.lower().startswith("mqtts://"):
+        sys.exit("refusing to send DOTBOT_MQTT_USER / DOTBOT_MQTT_PASS over plain mqtt://")
+    print(f"conn {conn} (--conn), swarm {swarm_id} (--swarm-id)")
+    return conn, swarm_id, user, password
+
+
+def insecure_requested() -> bool:
+    try:
+        from dotbot.mqtt_tls import insecure_requested as requested
+    except ImportError:
+        return False
+    return requested()
 
 
 def mari_config(conn: str, swarm_id: str | None) -> dict:
@@ -104,11 +127,15 @@ def open_mari(cfg: dict, username, password, on_frame, on_log=None):
                 on_log(data.header.source, line)
 
     if cfg["adapter"] == "cloud":
-        from dotbot.mqtt_tls import allow_unverified_broker
         from marilib.communication_adapter import MQTTAdapter
         from marilib.marilib_cloud import MarilibCloud
 
-        allow_unverified_broker()
+        try:
+            from dotbot.mqtt_tls import allow_unverified_broker
+        except ImportError:  # no pydotbot: the broker certificate is always checked
+            pass
+        else:
+            allow_unverified_broker()
         mari = MarilibCloud(
             on_event,
             MQTTAdapter(
@@ -173,7 +200,6 @@ def main():
     if args.publish:
         if cfg["adapter"] != "cloud":
             sys.exit("--publish needs a broker conn (mqtt[s]://...)")
-        from dotbot.mqtt_tls import insecure_requested
         from events import EventPublisher, parse_robot_log
 
         publisher = EventPublisher(
