@@ -132,6 +132,8 @@ svg text { font-family: var(--font-ui); }
 .t-mono-b { fill: var(--text); font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
 .t-acc { fill: var(--accent-text); font-size: 12px; font-weight: 600; }
 .t-small { fill: var(--muted); font-size: 11px; }
+.t-sec { fill: var(--muted); font-size: 0.72em; font-weight: 600; letter-spacing: 0.04em; }
+.goal small, .lake small { font-size: 0.7em; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; }
 .t-group { fill: var(--muted); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
 .t-onbar { fill: #0f172a; font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
 .node { fill: var(--surface); stroke: var(--grid); stroke-width: 1.5; }
@@ -237,9 +239,9 @@ const DATA = {
   meta: {
     title: "DotBots in the LAKE",
     eyebrow: "IETF 127 hackathon · San Francisco · 15 Nov 2026",
-    goal: "Run <b>EDHOC (RFC 9528)</b> via <b>lakers</b> (Rust) on DotBot robots (nRF5340), inside the <b>swarmit TrustZone sandbox</b>, deployed over the air. Then a live swarm of robots authenticating to a server, and later <b>ELA</b> (draft-ietf-lake-authz) enrollment.",
+    goal: "Run the <b>LAKE</b> <small>EDHOC, RFC 9528</small> handshake via <b>lakers</b> (Rust) on DotBot robots (nRF5340), inside the <b>swarmit TrustZone sandbox</b>, deployed over the air. Then a live swarm of robots authenticating to a server, and later <b>ELA</b> (draft-ietf-lake-authz) enrollment.",
     continues: "Continues the IETF 126 hackathon project of the same name (Vienna, Jul 2026).",
-    tags: [["lakers", "main cac9ef7"], ["Rust", "1.96.1"], ["swarmit", "0.12.0"], ["EDHOC", "RFC 9528"], ["ELA", "draft-ietf-lake-authz"]]
+    tags: [["lakers", "main cac9ef7"], ["Rust", "1.96.1"], ["swarmit", "0.12.0"], ["LAKE / EDHOC", "RFC 9528"], ["ELA", "draft-ietf-lake-authz"]]
   },
   status: {
     done:     { label: "Done",        color: "var(--s-Running)" },
@@ -251,21 +253,21 @@ const DATA = {
     { v: "813", u: "ms", k: "Full handshake, self-test on one robot" },
     { v: "402", u: "ms", k: "Robot crypto, robot to server over radio" },
     { v: "1.5", u: "s",  k: "End to end over radio (1.5 to 1.7 s)" },
-    { v: "37/45/19/9", u: "B", k: "message_1 to message_4" },
+    { v: "37/45/28/9", u: "B", k: "message_1 to message_4, with the per-robot kid" },
     { v: "24", u: "s",   k: "OTA flash of a 48.7 KB image" },
-    { v: "46.8", u: "KB", k: "Image with per-robot identity" }
+    { v: "96", u: "ms", k: "Per-robot key derived at boot (HKDF + P-256), on 2 robots" }
   ],
   arch: {
-    caption: "<b>Figure 1. Architecture.</b> The robot is the EDHOC Initiator, the server is the Responder. Only the gateway runs locally; broker, responder and web page live on the deploy server.",
-    robots: { title: "DotBot robots", lines: ["nRF5340 · lakers (Rust)", "swarmit TrustZone sandbox", "flashed over the air"], role: "EDHOC Initiator" },
+    caption: "<b>Figure 1. Architecture.</b> The robot is the LAKE (EDHOC) Initiator, the server is the Responder. A Run button on the live page asks a robot, or all of them, for a handshake. Only the gateway runs locally; broker, responder and web page live on the deploy server.",
+    robots: { title: "DotBot robots", lines: ["nRF5340 · lakers (Rust)", "swarmit TrustZone sandbox", "flashed over the air"], role: ["LAKE Initiator", "EDHOC"] },
     radio: { title: "Mari radio", sub: "TSCH-like", lines: ["1 uplink cell per robot", "per slotframe", "shared downlink cells"] },
     localGroup: "on the laptop",
     gateway: { title: "Gateway", lines: ["nRF5340-DK on USB"], mono: ["dotbot run gateway"] },
     mqtt: { title: "MQTT over TLS", mono: "port 8883" },
     serverGroup: "deploy server",
     broker: { title: "Broker", lines: ["Mosquitto, TLS only"], mono: ["mqtt.fedrecheski.com"], status: "done" },
-    responder: { title: "EDHOC Responder", lines: ["lakers-python", "server backend"], role: "Responder", status: "progress" },
-    web: { title: "Live web page", lines: [], mono: ["dotbot-lake.", "fedrecheski.com"], status: "progress" }
+    responder: { title: "LAKE Responder", lines: ["EDHOC · lakers-python", "server backend"], role: "Responder", status: "done" },
+    web: { title: "Live web page", lines: ["Run buttons"], mono: ["dotbot-lake.", "fedrecheski.com"], status: "done" }
   },
   flow: {
     caption: "<b>Figure 2. The handshake on the wire.</b> One square per byte. Uplink in red, downlink in blue. message_3 grows to 28 B with the per-device kid. Every message rides in a 4-field frame.",
@@ -307,37 +309,37 @@ const DATA = {
       "Robot crypto 402 ms, end to end 1.5 to 1.7 s",
       "Retries proven: message_4 lost twice, message_3 resent, then OK"
     ]},
-    { n: 4, title: "Server and live page", status: "progress", items: [
-      "Own MQTT broker on the deploy server (done, TLS only)",
+    { n: 4, title: "Server and live page", status: "done", items: [
+      "Own MQTT broker on the deploy server, TLS only, two users",
+      "Responder runs as a server backend; only the gateway runs locally",
       "Web page: swarm grid, live LED states, message animation, replay demo; map mode later with Lighthouse positions",
-      "Responder moved to a server backend; only the gateway runs locally"
+      "Robots wait idle; Run handshake and Run all buttons on the page, rate-limited on the server"
     ]},
-    { n: 5, title: "Per-robot identity", status: "built", items: [
-      "P-256 key derived from the device id (HKDF-SHA256, demo master secret)",
-      "kid = 8-byte device id",
-      "Server rejects an identity that does not match the radio address",
-      "Rust and Python derivations agree; image 46.8 KB"
+    { n: 5, title: "Per-robot identity", status: "done", items: [
+      "P-256 key derived from the device id (HKDF-SHA256, demo master secret), 96 ms at boot",
+      "kid = 8-byte device id; message_3 is 28 B",
+      "On 2 robots: kid equals the radio address, server checks it (bind=ok), a different key per robot",
+      "Rust and Python derivations agree; image 47.4 KB, flashed over the air"
     ]},
     { n: 6, title: "Swarm, then ELA", status: "next", items: [
       "5 robots at once",
-      "One-shot \"handshake now\" trigger for all robots",
-      "Measure time until N robots are done",
+      "Measure time until N robots are done after Run all",
       "ELA: server as V, enrollment server W authorizes each robot, robot as U"
     ]}
   ],
-  roadmapCaption: "<b>Figure 4. Roadmap.</b> Phases 1 to 3 ran on hardware today. Phase 5 is built and tested off-target.",
+  roadmapCaption: "<b>Figure 4. Roadmap.</b> Phases 1 to 5 ran on hardware today.",
   scale: {
     title: "Scale note",
     text: "The downlink is the bottleneck, not the uplink. A huge schedule has 12 downlink cells per ~265 ms slotframe: about 45 downlink messages per second for the whole swarm, and each handshake needs 2. Fine for 5 robots; it matters at 100."
   },
   slides: [
     { part: "Problem", t: "Authenticating every robot in a swarm", d: "Each DotBot should prove who it is to the server, with code that runs in the swarmit TrustZone sandbox and ships over the air.", f: "Goal (top of page)" },
-    { part: "Problem", t: "Small messages on a scheduled radio", d: "Mari gives each robot 1 uplink cell per slotframe and shares the downlink cells, so the handshake must stay small.", f: "37/45/19/9 B" },
-    { part: "Approach", t: "EDHOC on the robot", d: "lakers (Rust) on the nRF5340 as Initiator; gateway and MQTT broker carry it to a lakers-python Responder.", f: "Figure 1" },
+    { part: "Problem", t: "Small messages on a scheduled radio", d: "Mari gives each robot 1 uplink cell per slotframe and shares the downlink cells, so the handshake must stay small.", f: "37/45/28/9 B" },
+    { part: "Approach", t: "LAKE (EDHOC) on the robot", d: "lakers (Rust) on the nRF5340 as Initiator; gateway and MQTT broker carry it to a lakers-python Responder.", f: "Figure 1" },
     { part: "Approach", t: "The handshake on the wire", d: "Four messages in a 4-field frame; per-robot keys derived from the device id, checked against the radio address.", f: "Figure 2" },
     { part: "Results", t: "It runs, and here is the time", d: "813 ms self-test, 402 ms robot crypto, 1.5 to 1.7 s end to end; radio and MQTT dominate.", f: "Figure 3" },
-    { part: "Results", t: "Status and lessons", d: "Phases 1 to 3 on hardware, OTA in 24 s, retries proven, stale NSC veneers found and fixed; next is 5 robots, then ELA.", f: "Figure 4" },
-    { part: "Conclusion", t: "Platforms", d: "DotBot robots and the lakers EDHOC library are open source. Scan to get them.", f: "QR codes below", qr: true }
+    { part: "Results", t: "Status and lessons", d: "Phases 1 to 5 on hardware: per-robot keys on 2 robots, handshakes on demand from the page, OTA in 24 s, retries proven, stale NSC veneers found and fixed; next is 5 robots, then ELA.", f: "Figure 4" },
+    { part: "Conclusion", t: "Platforms", d: "DotBot robots and the lakers LAKE (EDHOC) library are open source. Scan to get them.", f: "QR codes below", qr: true }
   ],
   qr: [
     { key: "dotbots", label: "DotBots on GitHub", url: "https://github.com/DotBots" },
@@ -349,7 +351,9 @@ const DATA = {
 
 /* ---------- helpers ---------- */
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const T = (x, y, s, cls, anchor = "start") => `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
+const T = (x, y, s, cls, anchor = "start") => Array.isArray(s)
+  ? `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s[0])} <tspan class="t-sec">${esc(s[1])}</tspan></text>`
+  : `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
 const bot = (cx, cy, size, color, led, blink) =>
   `<use href="#bot" x="${cx - size / 2}" y="${cy - size / 2}" width="${size}" height="${size}" style="--botc:${color};--led:${led}"${blink ? ' class="led-blink"' : ""}/>`;
 const statusDot = (x, y, key) => {
@@ -433,13 +437,13 @@ function renderArch() {
 function renderFlow() {
   const f = DATA.flow;
   const L = 130, R = 630, MID = 380, CELL = 6;
-  let s = `<svg viewBox="0 0 760 520" style="min-width:600px" role="img" aria-label="EDHOC handshake sequence with message sizes">`;
+  let s = `<svg viewBox="0 0 760 520" style="min-width:600px" role="img" aria-label="LAKE (EDHOC) handshake sequence with message sizes">`;
   // headers
   s += bot(L, 46, 58, "var(--s-Running)", "var(--s-Bootloader)", true);
-  s += T(L, 98, "Robot", "t-title", "middle") + T(L, 115, "EDHOC Initiator", "t-acc", "middle");
+  s += T(L, 98, "Robot", "t-title", "middle") + T(L, 115, ["LAKE Initiator", "EDHOC"], "t-acc", "middle");
   // server glyph: three stacked units
   for (let i = 0; i < 3; i++) s += `<rect x="${R - 26}" y="${22 + i * 16}" width="52" height="13" rx="3" class="node"/><circle cx="${R + 16}" cy="${28.5 + i * 16}" r="2.2" style="fill:var(--s-Running)"/>`;
-  s += T(R, 98, "Server", "t-title", "middle") + T(R, 115, "EDHOC Responder", "t-acc", "middle");
+  s += T(R, 98, "Server", "t-title", "middle") + T(R, 115, ["LAKE Responder", "EDHOC"], "t-acc", "middle");
   // relay band
   s += `<rect x="${MID - 52}" y="132" width="104" height="300" rx="6" class="node-soft"/>`;
   s += T(MID, 150, "gateway", "t-small", "middle") + T(MID, 164, "+ MQTT broker", "t-small", "middle");
