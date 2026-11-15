@@ -21,6 +21,11 @@ robot that sent it.
                                                    # (demo keys only, see README)
     python host/responder.py --zones zones.toml    # the charger (host/zones.py); the
                                                    # repository's zones.toml is the default
+                                                   # (or one next to this file, on the server)
+
+With --publish it also takes the page's map-mode drags, {"cmd": "setpos", ...},
+and sends the robot a simulated position (host/simpos.py); a robot with a
+real LH2 fix ignores it.
 
 The robots run a handshake only when triggered: a Run command from the live
 page (dotbot-lake/<swarm>/cmd, with --publish) or --auto. It does not touch
@@ -40,6 +45,12 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from edhoc_frame import MAGIC, Result, ResponderSessions, Triggers  # noqa: E402
+
+# A robot without a session dropped inside a zone is flagged as an intruder after this long
+# (it has time to ask first; simulated positions reach the charger before the robot asks).
+INTRUDE_AFTER_S = 3.0
+# A STATUS (LH2) position is published as a pos event when it moved this much, or this often.
+POS_MOVE_MM, POS_EVERY_S = 10, 5.0
 
 # A robot heard from (or listed by the gateway) within this long counts as known:
 # it gets a copy of an "all" trigger and stays on the page's robot list.
@@ -234,7 +245,11 @@ def main():
     )
     import zones
 
-    zones.add_arguments(parser, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "zones.toml"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    default_zones = os.path.join(here, "zones.toml")  # server/: shipped next to this file
+    if not os.path.exists(default_zones):
+        default_zones = os.path.join(here, "..", "zones.toml")
+    zones.add_arguments(parser, default_zones)
     args = parser.parse_args()
 
     device = int(args.device, 16) if args.device else None
@@ -259,6 +274,7 @@ def main():
             insecure=insecure_requested(),
             on_command=lambda cmd: on_command(cmd),
             secrets=args.publish_secrets,
+            on_retained_pos=lambda ev: on_retained_pos(ev),
         )
 
     lock = threading.Lock()
@@ -270,8 +286,14 @@ def main():
         publish_secrets=args.publish_secrets,
     )
     charger = zones.from_args(
-        args, sessions, log=lambda m: print(m, flush=True), on_event=publisher.publish if publisher else None
+        args, sessions, log=lambda m: print(m, flush=True), on_event=publisher.publish if publisher else None,
+        intrude_after_s=INTRUDE_AFTER_S,
     )
+    from simpos import SimPositions
+
+    f = charger.field_rect if charger is not None and charger.field_rect else None
+    simpos = SimPositions(field_rect=(f["x"], f["y"], f["w"], f["h"])) if f else SimPositions()
+    real_pos: dict[int, tuple[int, int, float]] = {}  # robot -> last published STATUS position, time
     handler = charger or sessions
     send = None
     known: dict[int, float] = {}  # robot address -> time.monotonic() last heard or listed
@@ -288,8 +310,12 @@ def main():
 
     def on_command(cmd: dict):
         with lock:
-            frames, events, line = triggers.command(cmd, known_now())
-        print(line, flush=True)
+            if isinstance(cmd, dict) and cmd.get("cmd") == "setpos":
+                frames, events, line = simpos.command(cmd, known_now())
+            else:
+                frames, events, line = triggers.command(cmd, known_now())
+        if not line.endswith("(coalesced)"):
+            print(line, flush=True)
         if send is None:
             return
         for dst, frame in frames:
@@ -305,6 +331,9 @@ def main():
         if event is not None:
             if event["ev"] == "robot_id":
                 idents[src] = {k: event[k] for k in ("kid", "pk", "derive_ms")}
+            if event["ev"] == "zone_left" and charger is not None:
+                with lock:
+                    charger.robot_left(src)
             publisher.publish(event)
 
     def on_frame(src: int, next_proto: int, payload: bytes):
@@ -320,20 +349,57 @@ def main():
             send(src, reply)
 
     def on_status(src: int, payload: bytes):
+        """A swarmit STATUS frame: the secure-side (real, LH2) position, or none."""
+        pos = zones.parse_status(payload)
+        if pos is None or (device is not None and src != device):
+            return
         with lock:
-            charger.on_status(src, payload)
+            if simpos.on_real(src):
+                print(f"setpos: {src:016X} has an LH2 position now, simulated one dropped", flush=True)
+            if charger is not None:
+                charger.on_position(src, *pos)
+        last = real_pos.get(src)
+        now = time.monotonic()
+        moved = last is None or abs(pos[0] - last[0]) + abs(pos[1] - last[1]) >= POS_MOVE_MM
+        if publisher is not None and (moved or now - last[2] >= POS_EVERY_S):
+            real_pos[src] = (pos[0], pos[1], now)
+            publisher.publish({"dev": f"{src:016X}", "ev": "pos", "x": pos[0], "y": pos[1], "pos_src": "lh2"})
+
+    def on_retained_pos(ev: dict):
+        """A simulated position left on the broker by an earlier run: keep it on the robot."""
+        try:
+            if ev.get("pos_src") == "sim" and ev.get("ev") == "pos":
+                with lock:
+                    simpos.adopt(int(ev["dev"], 16), int(ev["x"]), int(ev["y"]))
+        except (KeyError, TypeError, ValueError):
+            pass
 
     mari, send = open_mari(
         cfg, user, password, on_frame, on_log if publisher else None, on_seen,
-        on_status if charger else None,
+        on_status if (charger or publisher) else None,
     )
     who = f"{device:016X}" if device is not None else "any robot"
     print(f"EDHOC responder ready, waiting for message_1 from {who} (Ctrl-C to stop)")
     next_auto = time.monotonic() + (args.auto or 0)
+    next_second = time.monotonic()
     try:
         while True:
-            time.sleep(1)
+            time.sleep(0.1)
+            with lock:
+                frames = simpos.due()
+            for dst, frame in frames:
+                send(dst, frame)
+            if time.monotonic() < next_second:
+                continue
+            next_second = time.monotonic() + 1
             mari.update()
+            if charger is not None:
+                with lock:
+                    for dev, (x, y) in simpos.positions().items():
+                        charger.on_position(dev, x, y)
+                    state = charger.state()
+                if publisher is not None:
+                    publisher.publish_zones(state)
             if args.auto and time.monotonic() >= next_auto:
                 next_auto = time.monotonic() + args.auto
                 for node in getattr(mari, "nodes", []):

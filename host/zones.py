@@ -25,7 +25,15 @@ rectangle with no session raises an intrusion (an unbilled robot at the charger)
 once per entry; not while its zone handshake runs, nor within `close_after_s` of
 its session closing (the 1 Hz STATUS position can lag the robot's exit).
 (0, 0) is swarmit's "no fix" and is ignored, so uncalibrated robots never
-intrude.
+intrude. With `intrude_after_s`, a robot must stay inside that long (with no
+session and no handshake running) before it is flagged: simulated positions
+(host/simpos.py) reach the charger the moment a robot is dropped on the map,
+before the robot has had time to ask.
+
+`state()` is a snapshot for the live page (events.py publishes it retained on
+dotbot-lake/<swarm>/zones): the field, the zones and their allow lists, the open
+sessions, the last closed ones, the robots flagged as intruders and the robots
+refused and still in the zone.
 
 Why the zone id rides in the framing and not in EAD_1: plain LAKE stage 1 needs
 no EAD, RFC 9528 has no private-use EAD label range, and the decision does not
@@ -43,6 +51,7 @@ Events (one dict each, to `on_event`; events.py publishes them):
                                           why = left (robot said so), status (seen
                                           outside), superseded (asked again)
     intrusion      dev, zone, x, y        inside the rectangle, no session
+                                          (`intrude_after_s`, default 0)
 
 Positions are integer mm in the site frame. `register_event_keys()` adds the new
 keys (zone, why, dur_s) to events.ALLOWED, so events.py needs no edit.
@@ -103,6 +112,14 @@ class Zone:
     @property
     def exit_area(self) -> Rect:
         return self.rect.grow(self.margin_mm + self.hysteresis_mm)
+
+
+def parse_field(text: str) -> dict | None:
+    """The `field` rectangle of a zones.toml text, {x, y, w, h} in mm, or None."""
+    f = tomllib.loads(text).get("field")
+    if not isinstance(f, dict):
+        return None
+    return {k: int(f[k]) for k in ("x", "y", "w", "h")}
 
 
 def parse_zones(text: str) -> dict[str, Zone]:
@@ -191,7 +208,10 @@ class Charger:
     log: Callable[[str], None] = print
     clock: Callable[[], float] = time.time
     close_after_s: float = 5.0
+    intrude_after_s: float = 0.0
     billing_log: str | None = None  # JSON lines, one per closed session
+    field_rect: dict | None = None  # zones.toml `field`, for state()
+    keep_closed: int = 20
 
     pending: dict = field(default_factory=dict)  # (src, s) -> Zone, zone handshake running
     refusals: dict = field(default_factory=dict)  # (src, s) -> error frame (for a resent message_3)
@@ -200,6 +220,9 @@ class Charger:
     outside_since: dict = field(default_factory=dict)  # src -> clock() first seen outside
     intruding: set = field(default_factory=set)  # (src, zone name) currently flagged
     closed_at: dict = field(default_factory=dict)  # src -> clock() of its last session close
+    inside_since: dict = field(default_factory=dict)  # (src, zone name) -> clock() first seen inside, unbilled
+    refused_now: dict = field(default_factory=dict)  # src -> (zone name, clock()), refused and not seen out yet
+    version: int = 0  # bumped on every change state() shows
 
     def __post_init__(self):
         self.by_id = {z.id: z for z in self.zones.values()}
@@ -278,6 +301,7 @@ class Charger:
             if src in self.open:
                 self._close(src, "superseded")
             self.pending[key] = zone
+            self._restart_intrusion_clock(src)
             self.log(f"{src:016X} s={s:02X}: zone request, {zone.name}")
             self._event("zone_request", src, s=f"{s:02X}", zone=zone.name)
         return self.sessions.handle(src, encode(KIND_M1, s, payload[1:]))
@@ -301,14 +325,23 @@ class Charger:
             self.refusals[key] = reply
             reason = self._denied or "authentication failed"
             self.log(f"{src:016X} s={s:02X}: zone {zone.name} refused: {reason}")
+            self.refused_now[src] = (zone.name, self.clock())
+            self._restart_intrusion_clock(src)
+            self.version += 1
             self._event("refused", src, s=f"{s:02X}", zone=zone.name, reason=reason)
         return reply
+
+    def _restart_intrusion_clock(self, src: int) -> None:
+        for flag in [f for f in self.inside_since if f[0] == src]:
+            del self.inside_since[flag]
 
     # -- sessions ---------------------------------------------------------
 
     def _open(self, src: int, s: int, zone: Zone, kid: str) -> None:
         sess = Session(dev=src, kid=kid, zone=zone.name, s=s, start=self.clock())
         self.open[src] = sess
+        self.version += 1
+        self.refused_now.pop(src, None)
         self.outside_since.pop(src, None)
         self.intruding.discard((src, zone.name))
         self.log(f"{src:016X} s={s:02X}: charging session open in {zone.name}, billed to {kid}")
@@ -321,6 +354,8 @@ class Charger:
         sess.end, sess.why = self.clock(), why
         self.closed_at[src] = sess.end
         self.closed.append(sess)
+        del self.closed[: -self.keep_closed]
+        self.version += 1
         self.outside_since.pop(src, None)
         self.log(
             f"{src:016X} s={sess.s:02X}: charging session closed ({why}), "
@@ -348,16 +383,28 @@ class Charger:
         # 1 Hz, so its position can lag the robot's exit): not an intruder yet.
         requesting = any(k[0] == src for k in self.pending)
         requesting |= now - self.closed_at.get(src, float("-inf")) < self.close_after_s
+        refused = self.refused_now.get(src)
         for zone in self.zones.values():
             flag = (src, zone.name)
+            if refused is not None and refused[0] == zone.name and not zone.exit_area.contains(x, y):
+                self.refused_now.pop(src, None)
+                self.version += 1
             if zone.rect.contains(x, y):
                 billed = sess is not None and sess.zone == zone.name
-                if not billed and not requesting and flag not in self.intruding:
-                    self.intruding.add(flag)
-                    self.log(f"{src:016X}: intrusion in {zone.name} at ({x}, {y}), no session")
-                    self._event("intrusion", src, zone=zone.name, x=x, y=y)
+                if billed or requesting:
+                    self.inside_since.pop(flag, None)
+                elif flag not in self.intruding:
+                    t0 = self.inside_since.setdefault(flag, now)
+                    if now - t0 >= self.intrude_after_s:
+                        self.intruding.add(flag)
+                        self.version += 1
+                        self.log(f"{src:016X}: intrusion in {zone.name} at ({x}, {y}), no session")
+                        self._event("intrusion", src, zone=zone.name, x=x, y=y)
             else:
-                self.intruding.discard(flag)
+                self.inside_since.pop(flag, None)
+                if flag in self.intruding:
+                    self.intruding.discard(flag)
+                    self.version += 1
             if sess is not None and sess.zone == zone.name:
                 if zone.exit_area.contains(x, y):
                     self.outside_since.pop(src, None)
@@ -365,6 +412,47 @@ class Charger:
                     t0 = self.outside_since.setdefault(src, now)
                     if now - t0 >= self.close_after_s:
                         self._close(src, "status")
+
+
+    def robot_left(self, src: int) -> None:
+        """The robot logged that it left a zone (its LED is blue again)."""
+        if self.refused_now.pop(src, None) is not None:
+            self.version += 1
+        for flag in [f for f in self.intruding if f[0] == src]:
+            self.intruding.discard(flag)
+            self.version += 1
+
+    # -- live page --------------------------------------------------------
+
+    def state(self) -> dict:
+        """Snapshot for dotbot-lake/<swarm>/zones (retained). Times in ms."""
+        ms = lambda t: int(t * 1000)  # noqa: E731
+        return {
+            "v": 1,
+            "field": self.field_rect,
+            "zones": [
+                {
+                    "name": z.name, "id": z.id,
+                    "rect": {"x": z.rect.x, "y": z.rect.y, "w": z.rect.w, "h": z.rect.h},
+                    "margin_mm": z.margin_mm, "hysteresis_mm": z.hysteresis_mm,
+                    "allow": [f"{a:016X}" for a in sorted(z.allow)],
+                }
+                for z in self.zones.values()
+            ],
+            "open": [
+                {"dev": f"{x.dev:016X}", "kid": x.kid, "zone": x.zone, "s": f"{x.s:02X}", "start_ms": ms(x.start)}
+                for x in self.open.values()
+            ],
+            "closed": [
+                {
+                    "dev": f"{x.dev:016X}", "kid": x.kid, "zone": x.zone, "s": f"{x.s:02X}",
+                    "start_ms": ms(x.start), "end_ms": ms(x.end), "dur_s": x.dur_s, "why": x.why,
+                }
+                for x in self.closed
+            ],
+            "intruding": [{"dev": f"{d:016X}", "zone": z} for d, z in sorted(self.intruding)],
+            "refused": [{"dev": f"{d:016X}", "zone": z, "t": ms(t)} for d, (z, t) in sorted(self.refused_now.items())],
+        }
 
 
 def add_arguments(parser, default_path: str) -> None:
@@ -377,16 +465,21 @@ def add_arguments(parser, default_path: str) -> None:
     parser.add_argument("--billing-log", help="append one JSON line per closed charging session to this file")
 
 
-def from_args(args, sessions, *, log=print, on_event=None) -> Charger | None:
+def from_args(args, sessions, *, log=print, on_event=None, intrude_after_s=0.0) -> Charger | None:
     """The Charger for responder.py's flags, or None (no zones file, or --no-zones)."""
     import os
 
     if args.no_zones or not args.zones or not os.path.exists(args.zones):
         return None
-    zones = load_zones(args.zones)
+    with open(args.zones, encoding="utf-8") as f:
+        text = f.read()
+    zones = parse_zones(text)
     if on_event is not None:
         register_event_keys()
-    charger = Charger(sessions, zones, on_event=on_event, log=log, billing_log=args.billing_log)
+    charger = Charger(
+        sessions, zones, on_event=on_event, log=log, billing_log=args.billing_log,
+        field_rect=parse_field(text), intrude_after_s=intrude_after_s,
+    )
     for z in zones.values():
         allow = ", ".join(f"{a:016X}" for a in sorted(z.allow)) or "nobody"
         log(f"charger: zone {z.name} (id {z.id}) rect {z.rect}, allow {allow}")

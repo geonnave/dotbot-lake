@@ -14,17 +14,23 @@ Topics, on the same broker the responder uses (`<swarm>` = swarm_id, or "any"):
     dotbot-lake/<swarm>/robots      {"robots": {"<dev>": {kid, pk, derive_ms}}, "t"},
                                     retained: the robots the host knows of (joined
                                     or recently heard), idle ones included
+    dotbot-lake/<swarm>/pos/<dev>   the robot's last pos / robot_pos event, retained
+    dotbot-lake/<swarm>/zones       the charger's state (host/zones.py Charger.state()),
+                                    retained: field, zones, allow lists, open and closed
+                                    sessions, intruders, refused robots
     dotbot-lake/<swarm>/cmd         read by the responder: {"cmd": "handshake",
-                                    "target": "<dev>" | "all"} from the page's
-                                    operator login (edhoc_frame.Triggers)
+                                    "target": "<dev>" | "all"} (edhoc_frame.Triggers) and
+                                    {"cmd": "setpos", "target": "<dev>", "x": mm, "y": mm}
+                                    (host/simpos.py) from the page's web login
 
 Event fields (`ev` says which ones are present):
 
     v, t                 format version (1), Unix time in ms
     dev, s               robot address (16 hex digits), session byte (2 hex digits)
     ev                   m1 | m2 | m3 | m4 | resend | ok | fail | trigger   (host side)
+                         pos (host: a setpos sent, or a STATUS position)
                          robot_ok | robot_resend | robot_fail | robot_trigger | robot_id
-                                                                         (robot log line)
+                         robot_pos | zone_left                           (robot log line)
     size, sizes          message size in bytes, or the four sizes m1..m4
     msg, n, of           which message was resent, the send number, the max sends
     ms, host_cpu_ms      first message_1 -> message_3 on the host, host time in lakers
@@ -32,7 +38,8 @@ Event fields (`ev` says which ones are present):
     run, resent_m1       robot handshake counter, host-side duplicate message_1 count
     key                  first 4 bytes of SHA-256(OSCORE master secret || salt)
     reason, at           why a handshake failed, at which message
-    x, y                 optional robot position (LH2, metres), for the map layout later
+    x, y, pos_src        robot position, integer mm in the site frame (pos, robot_pos,
+                         intrusion); pos_src = sim (simulated, host/simpos.py) or lh2
     nonce, all           trigger (host sent a trigger frame; all = for every robot)
                          and robot_trigger (the robot started a handshake for it)
     derive_ms            robot_id (the robot's boot line: kid, pk, identity derive time)
@@ -70,6 +77,8 @@ ALLOWED = {
     "cpu_ms", "t_ms", "tx", "run", "resent_m1", "key", "reason", "at", "x", "y",
     "kid", "pk", "bind", "nonce", "all", "derive_ms",
 }
+POS_SRC = {"sim", "lh2"}
+POSITION = {"pos", "robot_pos"}
 FINAL = {"ok", "fail", "robot_ok", "robot_fail"}
 # Raw frames (public: they travel over the radio in clear) and their direction.
 FRAMES = {"frame": 2 * 234, "reply": 2 * 234}  # key -> max hex length (MAX_FRAME bytes)
@@ -91,6 +100,8 @@ def clean(event: dict, secrets: bool = False) -> dict:
         del out["pk"]
     if "reason" in out:
         out["reason"] = str(out["reason"])[:80]
+    if event.get("pos_src") in POS_SRC:
+        out["pos_src"] = event["pos_src"]
     if event.get("dir") in DIRS:
         out["dir"] = event["dir"]
     for k, maxlen in FRAMES.items():
@@ -166,6 +177,9 @@ _ROBOT = [
     ),
 ]
 
+_POS = re.compile(r"^pos x=(\d+) y=(\d+)(?: seq=\d+)? \((sim|lh2)\)$")
+_ZONE_LEFT = re.compile(r"^zone (\w+): left at ")
+
 _IDENTITY = re.compile(r"^identity: kid=([0-9A-Fa-f]{16}) pk=([0-9a-f]{8}) derived in (\d+)ms")
 
 
@@ -176,6 +190,12 @@ def parse_robot_log(src: int, line: str) -> dict | None:
         m = pattern.match(line)
         if m:
             return {"dev": f"{src:016X}", "s": m[2].upper(), "run": int(m[1]), **build(m)}
+    m = _POS.match(line)
+    if m:
+        return {"dev": f"{src:016X}", "ev": "robot_pos", "x": int(m[1]), "y": int(m[2]), "pos_src": m[3]}
+    m = _ZONE_LEFT.match(line)
+    if m:
+        return {"dev": f"{src:016X}", "ev": "zone_left", "zone": m[1]}
     m = _IDENTITY.match(line)
     if m:
         return {"dev": f"{src:016X}", "ev": "robot_id", "kid": m[1].upper(), "pk": m[2], "derive_ms": int(m[3])}
@@ -186,7 +206,8 @@ class EventPublisher:
     """Publishes events with its own paho client (same broker and login as mari)."""
 
     def __init__(
-        self, host, port, use_tls, username, password, swarm_id, insecure=False, on_command=None, secrets=False
+        self, host, port, use_tls, username, password, swarm_id, insecure=False, on_command=None, secrets=False,
+        on_retained_pos=None,
     ):
         import paho.mqtt.client as mqtt
 
@@ -194,6 +215,8 @@ class EventPublisher:
         self.secrets = secrets
         self.sequences = Sequences()
         self.robots_payload = None
+        self.zones_payload = None
+        self.on_retained_pos = on_retained_pos  # (event) for each retained pos/<dev> found at start
         self.base = f"{TOPIC_ROOT}/{(swarm_id or 'any').lower()}"
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -226,8 +249,17 @@ class EventPublisher:
         client.publish(f"{self.base}/responder", json.dumps(online), qos=1, retain=True)
         if self.on_command is not None:
             client.subscribe(f"{self.base}/cmd", qos=0)
+        if self.on_retained_pos is not None:
+            client.subscribe(f"{self.base}/pos/+", qos=0)
 
     def _on_message(self, _client, _userdata, msg):
+        if msg.topic.startswith(f"{self.base}/pos/"):
+            if msg.retain and self.on_retained_pos is not None and 0 < len(msg.payload) <= 512:
+                try:
+                    self.on_retained_pos(json.loads(msg.payload))
+                except ValueError:
+                    pass
+            return
         if self.on_command is None or not msg.topic.endswith("/cmd") or len(msg.payload) > 512:
             return
         try:
@@ -244,6 +276,14 @@ class EventPublisher:
         self.robots_payload = payload
         self.client.publish(f"{self.base}/robots", payload, qos=1, retain=True)
 
+    def publish_zones(self, state: dict) -> None:
+        """Retained charger state (Charger.state()); sent only on change."""
+        payload = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        if payload == self.zones_payload:
+            return
+        self.zones_payload = payload
+        self.client.publish(f"{self.base}/zones", payload, qos=1, retain=True)
+
     def publish(self, event: dict) -> None:
         event = clean({"v": 1, "t": int(time.time() * 1000), **event}, secrets=self.secrets)
         payload = json.dumps(event, separators=(",", ":"))
@@ -252,6 +292,8 @@ class EventPublisher:
         if seq is not None:
             body = json.dumps(seq, separators=(",", ":"))
             self.client.publish(f"{self.base}/seq/{event['dev']}", body, qos=1, retain=True)
+        if event.get("ev") in POSITION and "dev" in event:
+            self.client.publish(f"{self.base}/pos/{event['dev']}", payload, qos=0, retain=True)
         if event.get("ev") in FINAL:
             self.client.publish(f"{self.base}/last", payload, qos=1, retain=True)
             if "dev" in event:
