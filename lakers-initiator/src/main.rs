@@ -35,7 +35,14 @@
 //! The LH2 position comes from the secure side (`swarmit_localization_get_fix`);
 //! the solve runs inside `swarmit_keep_alive`, on sweeps the SPIM4 handler in
 //! `rx.rs` forwards. Once a second, while fixes keep coming, the robot logs
-//! `pos x=.. y=.. seq=..` (mm, site frame).
+//! `pos x=.. y=.. seq=.. (lh2)` (mm, site frame).
+//!
+//! Simulated position (a demo without Lighthouse): the host can send
+//! `[0xED, 0x13, x i32 LE, y i32 LE]` ([`frame::KIND_SETPOS`], the live page's
+//! map mode). The robot treats it like a fix, with its own sequence, through
+//! the same zone state machine and debounce (`lake_zone::Fuse`): a real LH2 fix
+//! younger than 2 s always wins, and a simulated position expires 30 s after
+//! its last update. The robot logs `pos x=.. y=.. (sim)` when it changes.
 //!
 //! Credentials: CRED_I is this robot's own identity, derived at boot from its
 //! device id (`device-identity`, demo grade: the master secret is public), with
@@ -64,7 +71,7 @@ use lakers_crypto_rustcrypto::Crypto;
 
 use hw::led::{self, Color};
 use hw::timer0;
-use lake_zone::{Event as ZoneEvent, State as ZoneState, ZoneFsm};
+use lake_zone::{Event as ZoneEvent, Fuse, SimSet, Source, State as ZoneState, ZoneFsm};
 
 // The host's credential: the RFC 9528 test CRED_R (by reference / KID).
 const CRED_R: &[u8] = &hex!("A2026008A101A5010202410A2001215820BBC34960526EA4D32E940CAD2A234148DDC21791A12AFBCBAC93622046DD44F02258204519E257236B2A0CE2023F0931F1F386CA7AFDA64FCDE0108C224C51EABF6072");
@@ -158,6 +165,10 @@ struct App {
     i: [u8; 32],
     last_keep_alive: u32,
     last_uplink: u32,
+    /// Real LH2 fix and simulated position, merged for the zone logic.
+    fuse: Fuse,
+    /// A setpos arrived while a real fix was recent (logged once, then cleared).
+    sim_shadowed: bool,
 }
 
 impl App {
@@ -203,6 +214,19 @@ impl App {
         Crypto::new(ChaCha20Rng::from_seed(seed))
     }
 
+    /// Take a setpos frame (any time, also during a handshake); true if it was one.
+    fn take_setpos(&mut self, f: &[u8]) -> bool {
+        match frame::setpos(f) {
+            Some((x, y)) => {
+                if self.fuse.set_sim(x, y, timer0::now_us()) == SimSet::Shadowed {
+                    self.sim_shadowed = true;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Wait for a frame of `kind` in `session`, or a host error in `session`.
     /// Frames of other kinds or sessions (late duplicates) are dropped.
     fn wait_for(&mut self, kind: u8, session: u8, out: &mut [u8; rx::SLOT_LEN]) -> Rx {
@@ -210,6 +234,9 @@ impl App {
         loop {
             self.tick();
             if let Some(n) = rx::pop(out) {
+                if self.take_setpos(&out[..n]) {
+                    continue;
+                }
                 if n >= frame::HEADER_LEN && out[2] == session {
                     if out[1] == kind {
                         return Rx::Frame(n);
@@ -395,6 +422,8 @@ fn main() -> ! {
         i: identity.private_key,
         last_keep_alive: timer0::now_us(),
         last_uplink: timer0::now_us().wrapping_sub(u32::MAX / 2),
+        fuse: Fuse::new(),
+        sim_shadowed: false,
     };
     let mut session = app.master.next_u32() as u8;
 
@@ -411,6 +440,7 @@ fn main() -> ! {
     let mut last_fix_poll = timer0::now_us();
     let mut last_pos_log = timer0::now_us().wrapping_sub(POS_LOG_US);
     let mut logged_seq: u32 = 0;
+    let mut logged_sim: Option<(u32, u32)> = None;
     let mut unhandled_seen: u32 = 0;
     loop {
         // Uplinks are dropped until the node has joined a gateway.
@@ -444,7 +474,9 @@ fn main() -> ! {
         while work.is_none() && sw::min_tx_interval_us() != 0 {
             app.tick();
             if let Some(n) = rx::pop(&mut rxbuf) {
-                if n >= frame::HEADER_LEN && rxbuf[1] == frame::KIND_TRIGGER && last_nonce != Some(rxbuf[2]) {
+                if app.take_setpos(&rxbuf[..n]) {
+                    // handled below, at the next fix poll
+                } else if n >= frame::HEADER_LEN && rxbuf[1] == frame::KIND_TRIGGER && last_nonce != Some(rxbuf[2]) {
                     let nonce = rxbuf[2];
                     if matches!(zone.state(), ZoneState::Authorized | ZoneState::Refused) {
                         last_nonce = Some(nonce);
@@ -458,30 +490,52 @@ fn main() -> ! {
             let now = timer0::now_us();
             if work.is_none() && now.wrapping_sub(last_fix_poll) >= FIX_POLL_US {
                 last_fix_poll = now;
-                let (seq, p) = sw::get_fix();
-                let name = zone.zone().name;
-                match zone.on_fix(seq, p.x, p.y) {
-                    ZoneEvent::FirstFix => log!(app, "zone {}: first fix at ({}, {}), logic on", name, p.x, p.y),
-                    ZoneEvent::Request => work = Some(Work::Zone(p.x, p.y)),
-                    ZoneEvent::Left { was_open } => {
-                        match zone_session.take() {
-                            Some(s) if was_open => {
-                                let mut f = [0u8; frame::MAX_FRAME];
-                                let n = frame::encode(&mut f, frame::KIND_ZONE_EXIT, s, &[zone.zone().id]);
-                                app.send(&f[..n]);
-                                log!(app, "zone {}: left at ({}, {}), session closed s={:02X}", name, p.x, p.y, s);
-                            }
-                            _ => log!(app, "zone {}: left at ({}, {})", name, p.x, p.y),
-                        }
-                        idle_color = Color::Blue;
-                        led::set(idle_color);
-                    }
-                    _ => {}
+                let (lh2_seq, fix) = sw::get_fix();
+                let (sample, expired) = app.fuse.poll(lh2_seq, fix.x, fix.y, now);
+                if expired {
+                    logged_sim = None;
+                    log!(app, "pos: sim position expired (no update for 30 s)");
                 }
-                if seq != 0 && seq != logged_seq && now.wrapping_sub(last_pos_log) >= POS_LOG_US {
-                    logged_seq = seq;
-                    last_pos_log = now;
-                    log!(app, "pos x={} y={} seq={}", p.x, p.y, seq);
+                if app.sim_shadowed {
+                    app.sim_shadowed = false;
+                    log!(app, "pos: sim position ignored, the LH2 fix is recent");
+                }
+                if let Some(p) = sample {
+                    let name = zone.zone().name;
+                    match zone.on_fix(p.seq, p.x, p.y) {
+                        ZoneEvent::FirstFix => log!(app, "zone {}: first fix at ({}, {}), logic on", name, p.x, p.y),
+                        ZoneEvent::Request => work = Some(Work::Zone(p.x, p.y)),
+                        ZoneEvent::Left { was_open } => {
+                            match zone_session.take() {
+                                Some(s) if was_open => {
+                                    let mut f = [0u8; frame::MAX_FRAME];
+                                    let n = frame::encode(&mut f, frame::KIND_ZONE_EXIT, s, &[zone.zone().id]);
+                                    app.send(&f[..n]);
+                                    log!(app, "zone {}: left at ({}, {}), session closed s={:02X}", name, p.x, p.y, s);
+                                }
+                                _ => log!(app, "zone {}: left at ({}, {})", name, p.x, p.y),
+                            }
+                            idle_color = Color::Blue;
+                            led::set(idle_color);
+                        }
+                        _ => {}
+                    }
+                    if now.wrapping_sub(last_pos_log) >= POS_LOG_US {
+                        match p.src {
+                            Source::Lh2 if lh2_seq != logged_seq => {
+                                logged_seq = lh2_seq;
+                                last_pos_log = now;
+                                logged_sim = None;
+                                log!(app, "pos x={} y={} seq={} (lh2)", p.x, p.y, lh2_seq);
+                            }
+                            Source::Sim if logged_sim != Some((p.x, p.y)) => {
+                                logged_sim = Some((p.x, p.y));
+                                last_pos_log = now;
+                                log!(app, "pos x={} y={} (sim)", p.x, p.y);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
 
@@ -541,8 +595,11 @@ fn main() -> ! {
             }
         }
         led::set(idle_color);
-        // Triggers that arrived during the handshake are ignored, not queued.
-        while rx::pop(&mut rxbuf).is_some() {}
+        // Triggers that arrived during the handshake are ignored, not queued;
+        // setpos frames are kept.
+        while let Some(n) = rx::pop(&mut rxbuf) {
+            app.take_setpos(&rxbuf[..n]);
+        }
         let dropped = rx::DROPPED.load(core::sync::atomic::Ordering::Relaxed);
         if dropped != 0 {
             log!(app, "rx: {} frames dropped (queue full)", dropped);

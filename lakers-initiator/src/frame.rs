@@ -18,6 +18,9 @@
 //!   usual. [`KIND_ZONE_EXIT`], `[0xED, 0x12, session, zone id]`, says the
 //!   robot left the zone, so the charger closes the session it opened in
 //!   `session`.
+//! - [`KIND_SETPOS`] (host to robot) has no session byte:
+//!   `[0xED, 0x13, x i32 LE, y i32 LE]`, a simulated position in mm (site
+//!   frame) for robots without Lighthouse; see `main.rs`.
 //! - `session` is chosen by the robot for each handshake attempt and echoed by
 //!   the host, so either side drops replies that belong to an older handshake.
 //!   In a trigger frame the same byte is a nonce chosen by the host: the robot
@@ -42,6 +45,21 @@ pub const KIND_TRIGGER: u8 = 0x10;
 pub const KIND_ZONE_M1: u8 = 0x11;
 /// Robot to host, `[MAGIC, KIND_ZONE_EXIT, session, zone_id]`: left the zone.
 pub const KIND_ZONE_EXIT: u8 = 0x12;
+
+/// Host to robot, `[MAGIC, KIND_SETPOS, x (i32 LE), y (i32 LE)]`: a
+/// simulated position in mm. A real LH2 fix always wins over it.
+pub const KIND_SETPOS: u8 = 0x13;
+pub const SETPOS_LEN: usize = 10;
+
+/// The (x, y) of a setpos frame, or None.
+pub fn setpos(f: &[u8]) -> Option<(i32, i32)> {
+    if f.len() < SETPOS_LEN || f[0] != MAGIC || f[1] != KIND_SETPOS {
+        return None;
+    }
+    let x = i32::from_le_bytes([f[2], f[3], f[4], f[5]]);
+    let y = i32::from_le_bytes([f[6], f[7], f[8], f[9]]);
+    Some((x, y))
+}
 
 /// Error codes carried in a [`KIND_ERROR`] frame.
 pub const ERR_MESSAGE_2: u8 = 2; // robot could not process message_2
