@@ -570,6 +570,12 @@ function handleZones(swarm, msg) {
     intruding: listOf(msg.intruding).map((o) => ({ ...o, dev: o.dev.toUpperCase() })),
     refused: listOf(msg.refused).map((o) => ({ ...o, dev: o.dev.toUpperCase() })),
   };
+  // zone_left events are not retained: a page opened later learns from here that a robot is out (LED blue)
+  for (const o of listOf(msg.left)) {
+    if (typeof o.t !== "number" || !/^[0-9A-F]{16}$/i.test(o.dev)) continue;
+    const r = robot(o.dev.toUpperCase());
+    r.zoneLeftT = Math.max(r.zoneLeftT || 0, o.t);
+  }
   layoutSoon();
 }
 

@@ -225,6 +225,7 @@ class Charger:
     intruding: set = field(default_factory=set)  # (src, zone name) currently flagged
     closed_at: dict = field(default_factory=dict)  # src -> clock() of its last session close
     inside_since: dict = field(default_factory=dict)  # (src, zone name) -> clock() first seen inside, unbilled
+    left_at: dict = field(default_factory=dict)  # src -> (zone name, clock()) of its last zone_left
     refused_now: dict = field(default_factory=dict)  # src -> (zone name, clock()), refused and not seen out yet
     version: int = 0  # bumped on every change state() shows
 
@@ -335,6 +336,11 @@ class Charger:
             self._event("refused", src, s=f"{s:02X}", zone=zone.name, reason=reason)
         return reply
 
+    def _left(self, src: int, zone: str) -> None:
+        self.left_at[src] = (zone, self.clock())
+        self.version += 1
+        self._event("zone_left", src, zone=zone)
+
     def _restart_intrusion_clock(self, src: int) -> None:
         for flag in [f for f in self.inside_since if f[0] == src]:
             del self.inside_since[flag]
@@ -369,7 +375,7 @@ class Charger:
             "session_close", src, s=f"{sess.s:02X}", zone=sess.zone, kid=sess.kid, why=why, dur_s=sess.dur_s
         )
         if why != "superseded":
-            self._event("zone_left", src, zone=sess.zone)
+            self._left(src, sess.zone)
         if self.billing_log:
             with open(self.billing_log, "a", encoding="utf-8") as f:
                 f.write(json.dumps(sess.record()) + "\n")
@@ -395,7 +401,7 @@ class Charger:
             if refused is not None and refused[0] == zone.name and not zone.exit_area.contains(x, y):
                 self.refused_now.pop(src, None)
                 self.version += 1
-                self._event("zone_left", src, zone=zone.name)
+                self._left(src, zone.name)
             if zone.rect.contains(x, y):
                 billed = sess is not None and sess.zone == zone.name
                 if billed or requesting:
@@ -462,6 +468,8 @@ class Charger:
                 for x in self.closed
             ],
             "intruding": [{"dev": f"{d:016X}", "zone": z} for d, z in sorted(self.intruding)],
+            # the last time each robot left a zone (zone_left is not retained, this is)
+            "left": [{"dev": f"{d:016X}", "zone": z, "t": ms(t)} for d, (z, t) in sorted(self.left_at.items())],
             "refused": [{"dev": f"{d:016X}", "zone": z, "t": ms(t)} for d, (z, t) in sorted(self.refused_now.items())],
         }
 
