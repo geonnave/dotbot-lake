@@ -1,0 +1,3 @@
+{"lang":"en","host":"dotbot-lake.fedrecheski.com","kicker":"DotBots · lakers","title":"EDHOC live on a robot swarm","tagline":"Live LAKE handshakes (RFC 9528) between DotBots and a host Responder.",
+ "bg":"#14161b","ink":"#e6e9ef","muted":"#9aa4b2","accent":"#3EFD91","accent_ink":"#14161b", "font":"'IBM Plex Sans', system-ui, sans-serif","title_weight":700,"font_url":"https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap",
+ "icon":"glyph:robot","touch_icon":true}
